@@ -2,13 +2,16 @@
 import type { AddressInfo } from 'node:net';
 import { app } from '../src/app.ts';
 import { read, write } from '../src/db.ts';
+import { connected, redis } from '../src/redis.ts';
 
 export async function serve() {
+  await connected;
   const server = app.listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const close = async () => {
     server.close();
+    redis.destroy();
     await Promise.all([write.end(), read.end()]);
   };
   return { url, close };

@@ -94,3 +94,39 @@ curl.exe -i -H "Authorization: Bearer $t" http://localhost:3000/reports/stock-su
 ```powershell
 curl.exe -i -H "Authorization: Bearer $t" http://localhost:3000/orders   # 200: only dealer 1's orders
 ```
+
+## Gateway (apps/gateway)
+
+The API entry on `http://localhost:4000`: checks the token, limits each user to `RATE_LIMIT` requests per minute (429), sets `X-Request-Id` and proxies to the backend. Start the backend first (its `.env` needs `REDIS_URL`, see `.env.example`).
+
+```powershell
+Copy-Item apps/gateway/.env.example apps/gateway/.env
+npm start -w @distrohub/gateway      # another terminal: npm start -w @distrohub/backend
+npm test -w @distrohub/gateway
+```
+
+```powershell
+$t = (curl.exe -s -d grant_type=password -d client_id=distrohub-frontend -d username=superadmin -d password=dev-superadmin-pw http://localhost:8080/realms/distrohub/protocol/openid-connect/token | ConvertFrom-Json).access_token
+```
+
+```powershell
+curl.exe -i http://localhost:4000/orders   # 401: no token
+```
+
+Run twice within 30 seconds: `X-Cache: MISS`, then `HIT`.
+
+```powershell
+curl.exe -s -D - -o NUL -H "Authorization: Bearer $t" http://localhost:4000/reports/stock-summary
+```
+
+The same ID appears in the gateway's and the backend's log.
+
+```powershell
+curl.exe -i -H "Authorization: Bearer $t" -H "X-Request-Id: demo-123" http://localhost:4000/orders
+```
+
+A burst: 100 × 200, then 429.
+
+```powershell
+1..105 | ForEach-Object { curl.exe -s -o NUL -w "%{http_code}`n" -H "Authorization: Bearer $t" http://localhost:4000/products } | Group-Object | Select-Object Name, Count
+```

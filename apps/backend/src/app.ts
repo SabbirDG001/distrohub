@@ -1,11 +1,14 @@
-import express, { type ErrorRequestHandler } from 'express';
+import express, { type ErrorRequestHandler, type Response } from 'express';
 import { allow, auth, dealerScope, type User } from './auth.ts';
 import { read, write } from './db.ts';
 import { metrics, register } from './metrics.ts';
 import { HttpError, placeOrder } from './orders.ts';
+import { cached, stockKeys } from './redis.ts';
+import { requestLog } from './request-log.ts';
 
 export const app = express();
 app.disable('x-powered-by');
+app.use(requestLog);
 app.use(metrics);
 app.use(express.json());
 
@@ -35,13 +38,21 @@ const list = (path: string, roles: string[], sql: string) =>
 list('/products', anyRole, 'SELECT id, model, category, price, image_key FROM products ORDER BY id');
 list('/warehouses', anyRole, 'SELECT id, name, city FROM warehouses ORDER BY id');
 list('/dealers', staff, 'SELECT id, name, city, phone FROM dealers ORDER BY id');
-list(
-  '/reports/stock-summary',
-  staff,
-  `SELECT w.id AS warehouse_id, w.name, sum(s.quantity)::int AS units, sum(s.reserved)::int AS reserved,
+// stock reads are cached briefly and cleared when stock changes (see redis.ts)
+const sendCached = async (res: Response, key: string, sql: string, params: unknown[] = []) => {
+  const { value, hit } = await cached(key, async () => (await read.query(sql, params)).rows);
+  res.set('X-Cache', hit ? 'HIT' : 'MISS').json(value);
+};
+
+app.get('/reports/stock-summary', allow(...staff), async (_req, res) => {
+  await sendCached(
+    res,
+    stockKeys.summary,
+    `SELECT w.id AS warehouse_id, w.name, sum(s.quantity)::int AS units, sum(s.reserved)::int AS reserved,
      sum(s.quantity - s.reserved)::int AS available
    FROM stock s JOIN warehouses w ON w.id = s.warehouse_id GROUP BY w.id ORDER BY w.id`,
-);
+  );
+});
 
 app.get('/orders', allow(...staff, 'dealer'), async (_req, res) => {
   const { rows } = await read.query(
@@ -60,12 +71,13 @@ app.get('/stock', allow(...staff, 'dealer'), async (req, res) => {
   if (id !== null && !(Number.isInteger(id) && id > 0 && id <= 2147483647)) {
     throw new HttpError(400, 'warehouse_id must be a positive integer');
   }
-  const { rows } = await read.query(
+  await sendCached(
+    res,
+    stockKeys.list(id),
     `SELECT warehouse_id, product_id, quantity, reserved, quantity - reserved AS available
      FROM stock WHERE $1::int IS NULL OR warehouse_id = $1 ORDER BY warehouse_id, product_id`,
     [id],
   );
-  res.json(rows);
 });
 
 app.post('/orders', allow('super_admin', 'dealer'), async (req, res) => {

@@ -1,4 +1,5 @@
 import { write } from './db.ts';
+import { invalidateStock } from './redis.ts';
 
 export class HttpError extends Error {
   status: number;
@@ -81,6 +82,7 @@ export async function placeOrder(body: unknown, actor: string) {
       [actor, orderId, JSON.stringify({ dealerId, warehouseId, items })],
     );
     await client.query('COMMIT');
+    await invalidateStock(warehouseId);
     return { ...order, items: priced };
   } catch (err) {
     await client.query('ROLLBACK');
