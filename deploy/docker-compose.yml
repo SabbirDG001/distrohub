@@ -1,0 +1,139 @@
+# Local dev stack. Ports are bound to 127.0.0.1 only.
+name: distrohub
+
+x-postgres: &postgres
+  image: postgres:17-alpine
+  restart: unless-stopped
+  mem_limit: 256m
+
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 30s
+
+services:
+  postgres-primary:
+    <<: *postgres
+    command: postgres -c wal_level=replica -c max_wal_senders=5 -c wal_keep_size=256MB
+    environment:
+      POSTGRES_USER: distrohub
+      POSTGRES_DB: distrohub
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy deploy/.env.example to deploy/.env}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:?}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      - pg-primary:/var/lib/postgresql/data
+      - ./postgres/primary-init.sh:/docker-entrypoint-initdb.d/primary-init.sh:ro
+    healthcheck:
+      <<: *healthcheck
+      # -h forces TCP: the temporary server used during first-time init is socket-only
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "distrohub", "-d", "distrohub"]
+
+  postgres-replica:
+    <<: *postgres
+    user: postgres
+    environment:
+      PGPASSWORD: ${REPLICATION_PASSWORD:?}
+    # First start: clone the primary (-R makes this a streaming standby), then run postgres.
+    command:
+      - bash
+      - -ec
+      - |
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          pg_basebackup -h postgres-primary -U replicator -D "$$PGDATA" -R -X stream
+          chmod 700 "$$PGDATA"
+        fi
+        exec postgres
+    ports: ["127.0.0.1:5433:5432"]
+    volumes:
+      - pg-replica:/var/lib/postgresql/data
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "psql -h 127.0.0.1 -U replicator -d distrohub -tAc 'select pg_is_in_recovery()' | grep -qx t"]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 192m
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "redis-cli", "ping"]
+
+  minio:
+    # MinIO no longer publishes its own images; this is Chainguard's build, pinned by digest.
+    image: cgr.dev/chainguard/minio@sha256:f6ecf956e424c4c2e1fc441a1066a49bf6fc941712572799185bc9670a595990
+    restart: unless-stopped
+    mem_limit: 384m
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "mc", "ready", "local"]
+
+  kafka:
+    image: apache/kafka:4.1.1
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx384m
+    ports: ["127.0.0.1:9094:9094"]
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      <<: *healthcheck
+      timeout: 20s
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS=-Xmx128m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    restart: unless-stopped
+    mem_limit: 768m
+    command: start-dev
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+      KC_HEALTH_ENABLED: "true"
+    ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      <<: *healthcheck
+      start_period: 90s
+      # no curl in this image: plain bash HTTP request to the management port
+      test:
+        - CMD
+        - bash
+        - -c
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/9000
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          read -r status <&3
+          [[ $$status == *" 200 "* ]]
+
+volumes:
+  pg-primary:
+  pg-replica:
+  minio-data:
+  kafka-data:
