@@ -19,3 +19,8 @@
 - Works: `apps/gateway` (:4000) checks the JWT, limits each user to 100 requests/min (429), adds `X-Request-Id` and proxies to the backend, with `/health` and `/metrics`; the backend caches `/stock` and `/reports/stock-summary` for 30 s and clears them when an order reserves stock; 9 backend + 2 gateway tests pass.
 - Check: README "Gateway" section (401, MISS then HIT, request ID in both logs, 429), then `npm test -w @distrohub/backend` and `-w @distrohub/gateway`.
 - Gaps: a read right after an order can re-cache lagging replica data for up to 30 s; fixed-window limit allows 2x bursts at the window edge; no CORS (Phase 5) or Dockerfile (Phase 7).
+
+## Phase 5: frontend admin panel
+- Works: `apps/frontend` (React + Vite + Tailwind) signs in with Keycloak (PKCE) and calls only the gateway (now with CORS); role-based menus for all 7 screens; dealers place orders, staff approve and dispatch them; 10 backend + 3 gateway tests and the frontend build pass; all five users checked in a browser.
+- Check: README "Frontend" section (run backend, gateway and `npm run dev -w @distrohub/frontend`, open :5173).
+- Gaps: placeholder product images until Phase 6; no cancel/deliver actions or pagination; seed has no past orders, so the sales chart starts empty; report days are UTC; light theme only; no frontend tests or Dockerfile (Phase 7).

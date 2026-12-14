@@ -42,6 +42,14 @@ test('health and no-token requests', async () => {
   assert.equal((await fetch(`${url}/orders`, { headers: { authorization: 'Bearer junk' } })).status, 401);
 });
 
+test('CORS: the preflight needs no token and only the panel origin is allowed', async () => {
+  const preflight = (origin: string) => fetch(`${url}/orders`, { method: 'OPTIONS', headers: { origin } });
+  const ok = await preflight('http://localhost:5173');
+  assert.equal(ok.status, 204);
+  assert.equal(ok.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+  assert.equal((await preflight('http://evil.example')).headers.get('access-control-allow-origin'), null);
+});
+
 test('request ID reaches the backend; the request over the limit gets 429', async () => {
   // start inside one rate-limit window
   const left = 60_000 - (Date.now() % 60_000);

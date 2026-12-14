@@ -2,7 +2,7 @@ import express, { type ErrorRequestHandler, type Response } from 'express';
 import { allow, auth, dealerScope, type User } from './auth.ts';
 import { read, write } from './db.ts';
 import { metrics, register } from './metrics.ts';
-import { HttpError, placeOrder } from './orders.ts';
+import { approveOrder, dispatchOrder, HttpError, placeOrder } from './orders.ts';
 import { cached, stockKeys } from './redis.ts';
 import { requestLog } from './request-log.ts';
 
@@ -38,6 +38,25 @@ const list = (path: string, roles: string[], sql: string) =>
 list('/products', anyRole, 'SELECT id, model, category, price, image_key FROM products ORDER BY id');
 list('/warehouses', anyRole, 'SELECT id, name, city FROM warehouses ORDER BY id');
 list('/dealers', staff, 'SELECT id, name, city, phone FROM dealers ORDER BY id');
+list(
+  '/shipments',
+  [...staff, 'delivery'],
+  `SELECT s.id, s.order_id, s.carrier, s.tracking_no, s.status, s.dispatched_at,
+     d.name AS dealer, d.city AS dealer_city, w.name AS warehouse
+   FROM shipments s JOIN orders o ON o.id = s.order_id
+   JOIN dealers d ON d.id = o.dealer_id JOIN warehouses w ON w.id = o.warehouse_id
+   ORDER BY s.id DESC LIMIT 100`,
+);
+list('/audit', ['super_admin'], 'SELECT id, actor, action, entity, entity_id, data, created_at FROM audit_log ORDER BY id DESC LIMIT 100');
+// days are database (UTC) days
+list(
+  '/reports/sales',
+  staff,
+  `SELECT to_char(d, 'YYYY-MM-DD') AS day, count(o.id)::int AS orders, coalesce(sum(o.total), 0) AS total
+   FROM generate_series(current_date - 13, current_date, interval '1 day') d
+   LEFT JOIN orders o ON o.created_at >= d AND o.created_at < d + interval '1 day' AND o.status <> 'cancelled'
+   GROUP BY d ORDER BY d`,
+);
 // stock reads are cached briefly and cleared when stock changes (see redis.ts)
 const sendCached = async (res: Response, key: string, sql: string, params: unknown[] = []) => {
   const { value, hit } = await cached(key, async () => (await read.query(sql, params)).rows);
@@ -86,6 +105,14 @@ app.post('/orders', allow('super_admin', 'dealer'), async (req, res) => {
     throw new HttpError(403, 'dealers can only order for themselves');
   }
   res.status(201).json(await placeOrder(req.body, user.username));
+});
+
+app.post('/orders/:id/approve', allow(...staff), async (req, res) => {
+  res.json(await approveOrder(req.params.id, (res.locals.user as User).username));
+});
+
+app.post('/orders/:id/dispatch', allow(...staff), async (req, res) => {
+  res.status(201).json(await dispatchOrder(req.params.id, req.body?.carrier, (res.locals.user as User).username));
 });
 
 app.use((_req, res) => {

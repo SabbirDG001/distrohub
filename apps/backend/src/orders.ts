@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { write } from './db.ts';
 import { invalidateStock } from './redis.ts';
 
@@ -90,4 +92,69 @@ export async function placeOrder(body: unknown, actor: string) {
   } finally {
     client.release();
   }
+}
+
+/** Moves an order on from `from` in one transaction on the primary; the row lock stops it happening twice. */
+async function advance<T>(rawId: unknown, from: string, work: (client: PoolClient, order: any) => Promise<T>): Promise<T> {
+  const id = Number(rawId);
+  if (!isId(id)) throw new HttpError(404, 'order not found');
+  const client = await write.connect();
+  try {
+    await client.query('BEGIN');
+    const order = (await client.query('SELECT id, warehouse_id, status FROM orders WHERE id = $1 FOR UPDATE', [id])).rows[0];
+    if (!order) throw new HttpError(404, 'order not found');
+    if (order.status !== from) throw new HttpError(409, `order is ${order.status}, not ${from}`);
+    const result = await work(client, order);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+const audit = (client: PoolClient, actor: string, action: string, orderId: number, data: object = {}) =>
+  client.query(`INSERT INTO audit_log (actor, action, entity, entity_id, data) VALUES ($1, $2, 'order', $3, $4)`, [
+    actor,
+    action,
+    orderId,
+    JSON.stringify(data),
+  ]);
+
+export const approveOrder = (id: unknown, actor: string) =>
+  advance(id, 'placed', async (client, order) => {
+    await client.query(`UPDATE orders SET status = 'approved' WHERE id = $1`, [order.id]);
+    await audit(client, actor, 'order.approved', order.id);
+    return { id: order.id as number, status: 'approved' };
+  });
+
+/** The goods leave: reserved stock is taken off the shelf and a shipment is recorded. */
+export async function dispatchOrder(id: unknown, carrier: unknown, actor: string) {
+  const name = carrier === undefined ? 'DistroHub Fleet' : typeof carrier === 'string' ? carrier.trim() : '';
+  if (!name || name.length > 100) throw new HttpError(400, 'carrier must be a non-empty string of at most 100 characters');
+  const { shipment, warehouseId } = await advance(id, 'approved', async (client, order) => {
+    // same product order as placeOrder, so the two cannot deadlock
+    await client.query(
+      'SELECT 1 FROM stock WHERE warehouse_id = $1 AND product_id IN (SELECT product_id FROM order_items WHERE order_id = $2) ORDER BY product_id FOR UPDATE',
+      [order.warehouse_id, order.id],
+    );
+    await client.query(
+      `UPDATE stock s SET quantity = s.quantity - i.qty, reserved = s.reserved - i.qty
+       FROM order_items i WHERE i.order_id = $2 AND s.warehouse_id = $1 AND s.product_id = i.product_id`,
+      [order.warehouse_id, order.id],
+    );
+    const { rows } = await client.query(
+      `INSERT INTO shipments (order_id, carrier, tracking_no, status, dispatched_at)
+       VALUES ($1, $2, $3, 'dispatched', now())
+       RETURNING id, order_id, carrier, tracking_no, status, dispatched_at`,
+      [order.id, name, `DH-${order.id}-${randomBytes(4).toString('hex')}`],
+    );
+    await client.query(`UPDATE orders SET status = 'dispatched' WHERE id = $1`, [order.id]);
+    await audit(client, actor, 'shipment.dispatched', order.id, { trackingNo: rows[0].tracking_no, carrier: name });
+    return { shipment: rows[0], warehouseId: order.warehouse_id as number };
+  });
+  await invalidateStock(warehouseId);
+  return shipment;
 }

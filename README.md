@@ -60,8 +60,8 @@ npm start -w @distrohub/backend      # http://localhost:3000
 npm test -w @distrohub/backend       # places real test orders in the dev DB
 ```
 
-Reads from the replica: `GET /products /warehouses /dealers /stock?warehouse_id= /orders /reports/stock-summary`.
-Writes to the primary: `POST /orders` with `{"dealerId":1,"warehouseId":1,"items":[{"productId":1,"qty":2}]}`.
+Reads from the replica: `GET /products /warehouses /dealers /stock?warehouse_id= /orders /shipments /audit /reports/stock-summary /reports/sales`.
+Writes to the primary: `POST /orders` with `{"dealerId":1,"warehouseId":1,"items":[{"productId":1,"qty":2}]}`, then `POST /orders/:id/approve` and `POST /orders/:id/dispatch` (staff).
 Every endpoint except `/health` and `/metrics` needs a Keycloak access token.
 
 ## Login (Keycloak)
@@ -75,7 +75,7 @@ Dev-only test users (the password grant is enabled on `distrohub-frontend` so cu
 | `superadmin` | `dev-superadmin-pw` | super_admin | everything |
 | `manager` | `dev-manager-pw` | warehouse_manager | all reads, including `/dealers` and reports |
 | `dealer1` / `dealer2` | `dev-dealer1-pw` / `dev-dealer2-pw` | dealer (dealer 1 / 2) | products, warehouses, stock, own orders |
-| `driver` | `dev-driver-pw` | delivery | products, warehouses |
+| `driver` | `dev-driver-pw` | delivery | products, warehouses, shipments |
 
 Check the roles with the backend running:
 
@@ -130,3 +130,30 @@ A burst: 100 × 200, then 429.
 ```powershell
 1..105 | ForEach-Object { curl.exe -s -o NUL -w "%{http_code}`n" -H "Authorization: Bearer $t" http://localhost:4000/products } | Group-Object | Select-Object Name, Count
 ```
+
+## Frontend (apps/frontend)
+
+The admin panel on `http://localhost:5173`. It talks only to the gateway and signs in through Keycloak (Authorization Code + PKCE). With the compose stack up, each command in its own terminal:
+
+```powershell
+npm start -w @distrohub/backend
+```
+
+```powershell
+npm start -w @distrohub/gateway
+```
+
+```powershell
+npm run dev -w @distrohub/frontend
+```
+
+Open http://localhost:5173 and sign in with a user from the [Login](#login-keycloak) table; "Sign out" switches users. Menus per role:
+
+| Role | Menus |
+|---|---|
+| super_admin | Dashboard, Products, Stock, Orders, Shipments, Dealers, Audit log |
+| warehouse_manager | Dashboard, Products, Stock, Orders, Shipments, Dealers |
+| dealer | Products, Stock, Orders (own; can place) |
+| delivery | Products, Shipments |
+
+Try the flow: `dealer1` places an order, `manager` approves then dispatches it on Orders, `driver` sees the shipment.

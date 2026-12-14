@@ -34,6 +34,24 @@ const observe: RequestHandler = (req, res, next) => {
   next();
 };
 
+// The admin panel is the only browser origin allowed; preflights carry no token, so this runs before auth.
+const origin = process.env.CORS_ORIGIN ?? 'http://localhost:5173';
+const cors: RequestHandler = (req, res, next) => {
+  res.vary('Origin');
+  if (req.get('origin') !== origin) return next();
+  res.set({
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Expose-Headers': 'X-Request-Id, X-Cache, Retry-After',
+  });
+  if (req.method !== 'OPTIONS') return next();
+  res.set({
+    'Access-Control-Allow-Methods': 'GET, POST',
+    'Access-Control-Allow-Headers': 'authorization, content-type',
+    'Access-Control-Max-Age': '600',
+  });
+  res.sendStatus(204);
+};
+
 // shortcut: fixed one-minute window, so a burst across the boundary can reach 2x; use a sliding window if that matters
 const rateLimit: RequestHandler = async (_req, res, next) => {
   const now = Math.floor(Date.now() / 1000);
@@ -57,6 +75,7 @@ const rateLimit: RequestHandler = async (_req, res, next) => {
 export const app = express();
 app.disable('x-powered-by');
 app.use(observe);
+app.use(cors);
 
 app.get('/health', async (_req, res) => {
   const state = await redis.ping().then(() => 'ok', () => 'down');
