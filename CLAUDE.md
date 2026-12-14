@@ -2,7 +2,7 @@
 
 Distribution center management system for a fictional electronics brand.
 Learning/portfolio project. Runs on Docker + a local Kubernetes cluster (kind).
-The architecture follows my sketch in docs/sketch.jpg (add it if missing). Every component below is required.
+The architecture below is fixed. Every component below is required.
 The 10 build phases and the demo checklist are in docs/PHASES.md.
 
 ## Architecture (all required)
@@ -24,7 +24,7 @@ The 10 build phases and the demo checklist are in docs/PHASES.md.
 - packages/shared (types, Kafka event schemas)
 - deploy/docker-compose.yml (local dev)
 - deploy/k8s (manifests + Helm values), deploy/kind-config.yaml
-- docs/ (sketch, phases, architecture notes)
+- docs/ (phases, architecture notes)
 
 ## Rules
 - Build in phases; finish and test one phase before starting the next

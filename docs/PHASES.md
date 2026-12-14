@@ -3,7 +3,7 @@
 Phases 1–6 use Docker Compose; phases 7–9 move everything to Kubernetes (kind). One session per phase: plan, approve, build, test, commit.
 
 ## Phase 1 — Repo skeleton and local dev stack
-Read CLAUDE.md and docs/sketch.jpg. Create the monorepo layout from CLAUDE.md with npm workspaces. Add deploy/docker-compose.yml with PostgreSQL (one primary + one streaming replica), Redis, MinIO, Kafka (KRaft, single node) and Keycloak. Add a README section explaining how to start it. Start it and show me every container is healthy.
+Read CLAUDE.md. Create the monorepo layout from CLAUDE.md with npm workspaces. Add deploy/docker-compose.yml with PostgreSQL (one primary + one streaming replica), Redis, MinIO, Kafka (KRaft, single node) and Keycloak. Add a README section explaining how to start it. Start it and show me every container is healthy.
 
 ## Phase 2 — Backend and database (write/read split)
 Build apps/backend. Data model: products (model, category, price, image_key), serial_numbers, warehouses, stock (per warehouse), dealers, orders + order_items, shipments, audit_log. Use migrations and a seed script with realistic sample data (fridges, TVs, ACs, phones; 3 warehouses; 10 dealers). Use two DB connections: writes to the primary, reads for list and report endpoints to the replica. Add /health and /metrics (request count and latency labelled by route and status code). Write tests for placing an order and reserving stock, and run them.
