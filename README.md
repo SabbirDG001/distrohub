@@ -46,3 +46,20 @@ Reset (**deletes all local data**; needed after changing database passwords):
 ```powershell
 docker compose -f deploy/docker-compose.yml down -v
 ```
+
+## Backend (apps/backend)
+
+With the compose stack up (Node 24+ runs the TypeScript directly):
+
+```powershell
+npm install
+Copy-Item apps/backend/.env.example apps/backend/.env
+npm run migrate -w @distrohub/backend
+npm run seed -w @distrohub/backend   # wipes and reloads sample data
+npm start -w @distrohub/backend      # http://localhost:3000
+npm test -w @distrohub/backend       # places real test orders in the dev DB
+```
+
+Reads from the replica: `GET /products /warehouses /dealers /stock?warehouse_id= /orders /reports/stock-summary`.
+Writes to the primary: `POST /orders` with `{"dealerId":1,"warehouseId":1,"items":[{"productId":1,"qty":2}]}`.
+Also `/health` and `/metrics`. There is no login yet (Phase 3).
