@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import { TOPICS } from '@distrohub/shared';
 import type { PoolClient } from 'pg';
 import { write } from './db.ts';
+import { audit, publish } from './events.ts';
 import { invalidateStock } from './redis.ts';
 
 export class HttpError extends Error {
@@ -12,6 +14,24 @@ export class HttpError extends Error {
 }
 
 type Item = { productId: number; qty: number };
+
+const LOW_STOCK_THRESHOLD = Number(process.env.LOW_STOCK_THRESHOLD ?? 5);
+
+/** Announces which of these products are now short. The order is already committed, so this never fails it. */
+async function publishLowStock(warehouseId: number, productIds: number[]) {
+  try {
+    const { rows } = await write.query(
+      `SELECT product_id, quantity - reserved AS available FROM stock
+       WHERE warehouse_id = $1 AND product_id = ANY($2) AND quantity - reserved < $3`,
+      [warehouseId, productIds, LOW_STOCK_THRESHOLD],
+    );
+    for (const r of rows) {
+      await publish(TOPICS.stockLow, warehouseId, { warehouseId, productId: r.product_id, available: r.available });
+    }
+  } catch (err) {
+    console.error('low stock check failed:', (err as Error).message);
+  }
+}
 
 const isId = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0 && (v as number) <= 2147483647;
 
@@ -32,6 +52,7 @@ export async function placeOrder(body: unknown, actor: string) {
   // fixed lock order, so two orders with the same products cannot deadlock
   items.sort((a, b) => a.productId - b.productId);
 
+  let placed;
   const client = await write.connect();
   try {
     await client.query('BEGIN');
@@ -79,19 +100,21 @@ export async function placeOrder(body: unknown, actor: string) {
         [orderId],
       )
     ).rows[0];
-    await client.query(
-      `INSERT INTO audit_log (actor, action, entity, entity_id, data) VALUES ($1, 'order.placed', 'order', $2, $3)`,
-      [actor, orderId, JSON.stringify({ dealerId, warehouseId, items })],
-    );
     await client.query('COMMIT');
-    await invalidateStock(warehouseId);
-    return { ...order, items: priced };
+    placed = { ...order, items: priced };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
   } finally {
     client.release();
   }
+  await invalidateStock(warehouseId);
+  const productIds = items.map((i) => i.productId);
+  await publish(TOPICS.orderPlaced, placed.id, { orderId: placed.id, dealerId, warehouseId, items });
+  await publish(TOPICS.stockUpdated, warehouseId, { warehouseId, productIds });
+  await audit(actor, 'order.placed', 'order', placed.id, { dealerId, warehouseId, items });
+  await publishLowStock(warehouseId, productIds);
+  return placed;
 }
 
 /** Moves an order on from `from` in one transaction on the primary; the row lock stops it happening twice. */
@@ -115,26 +138,20 @@ async function advance<T>(rawId: unknown, from: string, work: (client: PoolClien
   }
 }
 
-const audit = (client: PoolClient, actor: string, action: string, orderId: number, data: object = {}) =>
-  client.query(`INSERT INTO audit_log (actor, action, entity, entity_id, data) VALUES ($1, $2, 'order', $3, $4)`, [
-    actor,
-    action,
-    orderId,
-    JSON.stringify(data),
-  ]);
-
-export const approveOrder = (id: unknown, actor: string) =>
-  advance(id, 'placed', async (client, order) => {
+export async function approveOrder(id: unknown, actor: string) {
+  const approved = await advance(id, 'placed', async (client, order) => {
     await client.query(`UPDATE orders SET status = 'approved' WHERE id = $1`, [order.id]);
-    await audit(client, actor, 'order.approved', order.id);
     return { id: order.id as number, status: 'approved' };
   });
+  await audit(actor, 'order.approved', 'order', approved.id);
+  return approved;
+}
 
 /** The goods leave: reserved stock is taken off the shelf and a shipment is recorded. */
 export async function dispatchOrder(id: unknown, carrier: unknown, actor: string) {
   const name = carrier === undefined ? 'DistroHub Fleet' : typeof carrier === 'string' ? carrier.trim() : '';
   if (!name || name.length > 100) throw new HttpError(400, 'carrier must be a non-empty string of at most 100 characters');
-  const { shipment, warehouseId } = await advance(id, 'approved', async (client, order) => {
+  const { shipment, warehouseId, productIds } = await advance(id, 'approved', async (client, order) => {
     // same product order as placeOrder, so the two cannot deadlock
     await client.query(
       'SELECT 1 FROM stock WHERE warehouse_id = $1 AND product_id IN (SELECT product_id FROM order_items WHERE order_id = $2) ORDER BY product_id FOR UPDATE',
@@ -152,9 +169,17 @@ export async function dispatchOrder(id: unknown, carrier: unknown, actor: string
       [order.id, name, `DH-${order.id}-${randomBytes(4).toString('hex')}`],
     );
     await client.query(`UPDATE orders SET status = 'dispatched' WHERE id = $1`, [order.id]);
-    await audit(client, actor, 'shipment.dispatched', order.id, { trackingNo: rows[0].tracking_no, carrier: name });
-    return { shipment: rows[0], warehouseId: order.warehouse_id as number };
+    const items = await client.query('SELECT product_id FROM order_items WHERE order_id = $1', [order.id]);
+    return {
+      shipment: rows[0],
+      warehouseId: order.warehouse_id as number,
+      productIds: items.rows.map((r): number => r.product_id),
+    };
   });
   await invalidateStock(warehouseId);
+  const { id: shipmentId, order_id: orderId, tracking_no: trackingNo } = shipment;
+  await publish(TOPICS.shipmentDispatched, orderId, { shipmentId, orderId, trackingNo, carrier: name });
+  await publish(TOPICS.stockUpdated, warehouseId, { warehouseId, productIds });
+  await audit(actor, 'shipment.dispatched', 'order', orderId, { trackingNo, carrier: name });
   return shipment;
 }

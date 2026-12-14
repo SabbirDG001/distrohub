@@ -43,7 +43,7 @@ const client = await write.connect();
 try {
   await client.query('BEGIN');
   await client.query(
-    'TRUNCATE warehouses, products, serial_numbers, stock, dealers, orders, order_items, shipments, audit_log RESTART IDENTITY',
+    'TRUNCATE warehouses, products, serial_numbers, stock, dealers, orders, order_items, shipments, audit_log, files, notifications RESTART IDENTITY',
   );
   for (const w of warehouses) await client.query('INSERT INTO warehouses (name, city) VALUES ($1, $2)', w);
   for (const p of products) await client.query('INSERT INTO products (model, category, price) VALUES ($1, $2, $3)', p);

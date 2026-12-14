@@ -24,3 +24,8 @@
 - Works: `apps/frontend` (React + Vite + Tailwind) signs in with Keycloak (PKCE) and calls only the gateway (now with CORS); role-based menus for all 7 screens; dealers place orders, staff approve and dispatch them; 10 backend + 3 gateway tests and the frontend build pass; all five users checked in a browser.
 - Check: README "Frontend" section (run backend, gateway and `npm run dev -w @distrohub/frontend`, open :5173).
 - Gaps: placeholder product images until Phase 6; no cancel/deliver actions or pagination; seed has no past orders, so the sales chart starts empty; report days are UTC; light theme only; no frontend tests or Dockerfile (Phase 7).
+
+## Phase 6: MinIO files, Kafka events and workers
+- Works: product image and CSV upload via presigned MinIO URLs (DB keeps key, size, type); backend publishes Kafka events (`packages/shared`); `apps/workers` makes invoice/challan PDFs, low-stock notifications, CSV imports and the audit log, with retry and a `dead-letter` topic; 14 backend + 3 gateway + 8 workers tests pass.
+- Check: README "Files, events and workers" section; run the workers with `npm start -w @distrohub/workers` (health and metrics on :3100).
+- Gaps: no outbox (an event is lost if Kafka is down right after commit); upload size is checked only after the PUT; CSV import does not change stock; no notifications screen; `auth.test.ts` fails on the first run after a fresh seed (no orders yet), passes on the next.

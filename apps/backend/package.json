@@ -11,8 +11,11 @@
     "typecheck": "tsc"
   },
   "dependencies": {
+    "@distrohub/shared": "0.0.0",
     "express": "^5.3.0",
     "jose": "^6.3.1",
+    "kafkajs": "^2.2.4",
+    "minio": "^8.0.7",
     "pg": "^8.23.1",
     "prom-client": "^15.1.3",
     "redis": "^6.4.0"

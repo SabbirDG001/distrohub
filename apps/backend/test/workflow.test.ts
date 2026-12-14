@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { write } from '../src/db.ts';
-import { serve, token } from './helpers.ts';
+import { published, serve, token } from './helpers.ts';
 
 let url: string;
 let close: () => Promise<void>;
@@ -39,11 +39,15 @@ test('dealer places, manager approves and dispatches; roles are enforced', async
   assert.equal((await call('manager', '/orders/999999999/approve', {})).status, 404);
 
   const before = await stock();
+  published.length = 0;
   const dispatched = await call('manager', `/orders/${id}/dispatch`, {});
   assert.equal(dispatched.status, 201);
   assert.equal(((await dispatched.json()) as { order_id: number }).order_id, id);
   assert.deepEqual(await stock(), { quantity: before.quantity - 2, reserved: before.reserved - 2 });
   assert.equal((await call('manager', `/orders/${id}/dispatch`, {})).status, 409);
+  // only the successful dispatch published anything
+  assert.deepEqual(published.map((p) => p.topic), ['shipment.dispatched', 'stock.updated', 'audit']);
+  assert.equal(published[0].event.orderId, id);
 
   assert.equal((await call('driver', '/shipments')).status, 200);
   assert.equal((await call('driver', '/audit')).status, 403);

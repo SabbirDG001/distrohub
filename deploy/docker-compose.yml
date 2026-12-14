@@ -74,6 +74,8 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+      # presigned uploads come straight from the admin panel; MinIO has no per-bucket CORS
+      MINIO_API_CORS_ALLOW_ORIGIN: http://localhost:5173
     ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes:
       - minio-data:/data

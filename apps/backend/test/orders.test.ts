@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { write } from '../src/db.ts';
-import { serve, token } from './helpers.ts';
+import { published, serve, token } from './helpers.ts';
 
 let url: string;
 let close: () => Promise<void>;
@@ -32,8 +32,9 @@ const restock = (warehouseId: number, productId: number, available: number) =>
     available,
   ]);
 
-test('placing an order reserves stock and writes order and audit rows', async () => {
+test('placing an order reserves stock and publishes its events', async () => {
   await restock(1, 1, 10);
+  published.length = 0;
   const beforeStock = await stock(1, 1);
   const res = await order({ dealerId: 1, warehouseId: 1, items: [{ productId: 1, qty: 3 }] });
   assert.equal(res.status, 201);
@@ -41,8 +42,21 @@ test('placing an order reserves stock and writes order and audit rows', async ()
   assert.equal(body.status, 'placed');
   assert.equal(body.total, '73500.00');
   assert.deepEqual(await stock(1, 1), { quantity: beforeStock.quantity, reserved: beforeStock.reserved + 3 });
-  const audit = await write.query(`SELECT 1 FROM audit_log WHERE action = 'order.placed' AND actor = 'superadmin' AND entity_id = $1`, [body.id]);
-  assert.equal(audit.rowCount, 1);
+  // 7 units left, above the threshold of 5: no stock.low
+  assert.deepEqual(published.map((p) => p.topic), ['order.placed', 'stock.updated', 'audit']);
+  assert.equal(published[0].event.orderId, body.id);
+  assert.deepEqual(published[0].event.items, [{ productId: 1, qty: 3 }]);
+  assert.match(published[0].event.eventId, /^[0-9a-f-]{36}$/);
+  assert.equal(published[2].event.action, 'order.placed');
+  assert.equal(published[2].event.actor, 'superadmin');
+});
+
+test('running a product short publishes stock.low', async () => {
+  await restock(1, 1, 6);
+  published.length = 0;
+  assert.equal((await order({ dealerId: 1, warehouseId: 1, items: [{ productId: 1, qty: 2 }] })).status, 201);
+  const low = published.find((p) => p.topic === 'stock.low')?.event;
+  assert.deepEqual([low.warehouseId, low.productId, low.available], [1, 1, 4]);
 });
 
 test('ordering more than available returns 409 and changes nothing', async () => {

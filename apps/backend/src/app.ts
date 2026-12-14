@@ -1,10 +1,13 @@
+import { TOPICS } from '@distrohub/shared';
 import express, { type ErrorRequestHandler, type Response } from 'express';
 import { allow, auth, dealerScope, type User } from './auth.ts';
 import { read, write } from './db.ts';
+import { audit, publish } from './events.ts';
 import { metrics, register } from './metrics.ts';
 import { approveOrder, dispatchOrder, HttpError, placeOrder } from './orders.ts';
 import { cached, stockKeys } from './redis.ts';
 import { requestLog } from './request-log.ts';
+import { createUpload, downloadUrl, recordUpload } from './storage.ts';
 
 export const app = express();
 app.disable('x-powered-by');
@@ -35,7 +38,10 @@ const list = (path: string, roles: string[], sql: string) =>
     res.json((await read.query(sql)).rows);
   });
 
-list('/products', anyRole, 'SELECT id, model, category, price, image_key FROM products ORDER BY id');
+app.get('/products', allow(...anyRole), async (_req, res) => {
+  const { rows } = await read.query('SELECT id, model, category, price, image_key FROM products ORDER BY id');
+  res.json(await Promise.all(rows.map(async (p) => ({ ...p, image_url: p.image_key && (await downloadUrl(p.image_key)) }))));
+});
 list('/warehouses', anyRole, 'SELECT id, name, city FROM warehouses ORDER BY id');
 list('/dealers', staff, 'SELECT id, name, city, phone FROM dealers ORDER BY id');
 list(
@@ -113,6 +119,30 @@ app.post('/orders/:id/approve', allow(...staff), async (req, res) => {
 
 app.post('/orders/:id/dispatch', allow(...staff), async (req, res) => {
   res.status(201).json(await dispatchOrder(req.params.id, req.body?.carrier, (res.locals.user as User).username));
+});
+
+// files go browser -> MinIO with a presigned URL; these calls only hand one out and record the result
+app.post('/uploads', allow(...staff), async (req, res) => {
+  res.status(201).json(await createUpload(req.body?.kind, req.body?.contentType));
+});
+
+app.post('/products/:id/image', allow(...staff), async (req, res) => {
+  const id = Number(req.params.id);
+  const found = Number.isInteger(id) && id > 0 && id <= 2147483647
+    && (await write.query('SELECT 1 FROM products WHERE id = $1', [id])).rowCount;
+  if (!found) throw new HttpError(404, 'product not found');
+  const file = await recordUpload('product-image', req.body?.key);
+  await write.query('UPDATE products SET image_key = $2 WHERE id = $1', [id, file.key]);
+  await audit((res.locals.user as User).username, 'product.image', 'product', id, file);
+  res.json({ id, image_key: file.key, image_url: await downloadUrl(file.key) });
+});
+
+app.post('/imports', allow(...staff), async (req, res) => {
+  const file = await recordUpload('csv', req.body?.key);
+  const { username } = res.locals.user as User;
+  await publish(TOPICS.importRequested, file.key, { key: file.key, requestedBy: username });
+  await audit(username, 'import.requested', 'file', 0, file);
+  res.status(202).json({ key: file.key, status: 'queued' });
 });
 
 app.use((_req, res) => {

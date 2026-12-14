@@ -2,7 +2,14 @@
 import type { AddressInfo } from 'node:net';
 import { app } from '../src/app.ts';
 import { read, write } from '../src/db.ts';
+import { bus } from '../src/events.ts';
 import { connected, redis } from '../src/redis.ts';
+
+/** Events the app published. Tests record them instead of talking to Kafka. */
+export const published: { topic: string; key: string; event: any }[] = [];
+bus.send = async (topic, key, value) => {
+  published.push({ topic, key, event: JSON.parse(value) });
+};
 
 export async function serve() {
   await connected;

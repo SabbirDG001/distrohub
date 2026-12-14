@@ -39,3 +39,13 @@ export function useApi<T>(path: string | null) {
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   return { data, error, reload };
 }
+
+/** Puts a file into MinIO with a presigned URL; returns the key for the call that records it. */
+export async function upload(kind: 'product-image' | 'csv', file: File) {
+  // Windows often reports .csv files as an Excel type
+  const contentType = kind === 'csv' ? 'text/csv' : file.type;
+  const { key, url } = await api<{ key: string; url: string }>('/uploads', { kind, contentType });
+  const res = await fetch(url, { method: 'PUT', headers: { 'content-type': contentType }, body: file });
+  if (!res.ok) throw new Error(`upload failed (${res.status})`);
+  return key;
+}

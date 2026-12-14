@@ -157,3 +157,50 @@ Open http://localhost:5173 and sign in with a user from the [Login](#login-keycl
 | delivery | Products, Shipments |
 
 Try the flow: `dealer1` places an order, `manager` approves then dispatches it on Orders, `driver` sees the shipment.
+
+## Files, events and workers (apps/workers)
+
+Uploads never pass through the API: `POST /uploads` (staff) returns a presigned MinIO URL, the browser `PUT`s the file there, then `POST /products/:id/image` or `POST /imports` records its key, size and type. The backend publishes `order.placed`, `stock.updated`, `shipment.dispatched`, `stock.low` and `audit` to Kafka (payloads in `packages/shared`); the workers consume them.
+
+| Consumer group | Topic | Does |
+|---|---|---|
+| distrohub.invoice | order.placed, shipment.dispatched | invoice / delivery challan PDF in MinIO (`invoices/`, `challans/`) |
+| distrohub.low-stock | stock.low | log line and a `notifications` row |
+| distrohub.csv-import | import.requested | products and serial numbers from the CSV |
+| distrohub.audit | audit | the `audit_log` rows |
+
+A failing message is tried 3 times, then copied to `dead-letter` with the reason in its headers.
+
+After `npm install`, update an existing setup (`apps/backend/.env` needs the new `KAFKA_BROKERS` and `MINIO_*` lines from `.env.example`):
+
+```powershell
+docker compose -f deploy/docker-compose.yml up -d --wait
+```
+
+```powershell
+npm run migrate -w @distrohub/backend
+```
+
+```powershell
+Copy-Item apps/workers/.env.example apps/workers/.env
+```
+
+```powershell
+npm start -w @distrohub/workers
+```
+
+The workers serve `/health` and `/metrics` on http://localhost:3100. `WORKERS=audit,invoice` in the env runs only some consumers.
+`npm test -w @distrohub/workers` needs the compose stack and a seeded database.
+
+CSV format (first line exactly as shown; `serial` and `warehouse_id` may be empty; no quoted fields):
+
+```text
+model,category,price,serial,warehouse_id
+FrostLine 420L,fridge,61000,FL420-0001,1
+```
+
+Read the dead-letter topic:
+
+```powershell
+docker compose -f deploy/docker-compose.yml exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic dead-letter --from-beginning --timeout-ms 10000 --property print.headers=true
+```

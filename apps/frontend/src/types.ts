@@ -1,5 +1,5 @@
 // Rows as the API returns them. Postgres numeric columns arrive as strings.
-export type Product = { id: number; model: string; category: 'fridge' | 'tv' | 'ac' | 'phone'; price: string; image_key: string | null };
+export type Product = { id: number; model: string; category: 'fridge' | 'tv' | 'ac' | 'phone'; price: string; image_key: string | null; image_url: string | null };
 export type Warehouse = { id: number; name: string; city: string };
 export type Dealer = { id: number; name: string; city: string; phone: string };
 export type Stock = { warehouse_id: number; product_id: number; quantity: number; reserved: number; available: number };
