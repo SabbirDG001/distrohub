@@ -24,7 +24,7 @@ function parseOrder(body: any): { dealerId: number; warehouseId: number; items: 
 }
 
 /** Places an order and reserves stock in one transaction on the primary. */
-export async function placeOrder(body: unknown) {
+export async function placeOrder(body: unknown, actor: string) {
   const { dealerId, warehouseId, items } = parseOrder(body);
   // fixed lock order, so two orders with the same products cannot deadlock
   items.sort((a, b) => a.productId - b.productId);
@@ -76,10 +76,9 @@ export async function placeOrder(body: unknown) {
         [orderId],
       )
     ).rows[0];
-    // actor is 'system' until Phase 3 adds login
     await client.query(
-      `INSERT INTO audit_log (actor, action, entity, entity_id, data) VALUES ('system', 'order.placed', 'order', $1, $2)`,
-      [orderId, JSON.stringify({ dealerId, warehouseId, items })],
+      `INSERT INTO audit_log (actor, action, entity, entity_id, data) VALUES ($1, 'order.placed', 'order', $2, $3)`,
+      [actor, orderId, JSON.stringify({ dealerId, warehouseId, items })],
     );
     await client.query('COMMIT');
     return { ...order, items: priced };

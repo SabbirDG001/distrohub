@@ -62,4 +62,35 @@ npm test -w @distrohub/backend       # places real test orders in the dev DB
 
 Reads from the replica: `GET /products /warehouses /dealers /stock?warehouse_id= /orders /reports/stock-summary`.
 Writes to the primary: `POST /orders` with `{"dealerId":1,"warehouseId":1,"items":[{"productId":1,"qty":2}]}`.
-Also `/health` and `/metrics`. There is no login yet (Phase 3).
+Every endpoint except `/health` and `/metrics` needs a Keycloak access token.
+
+## Login (Keycloak)
+
+Compose imports the realm `distrohub` from [deploy/keycloak/realm.json](deploy/keycloak/realm.json). After editing that file, reload it with `docker compose -f deploy/docker-compose.yml up -d --force-recreate keycloak`.
+
+Dev-only test users (the password grant is enabled on `distrohub-frontend` so curl and the tests can log in):
+
+| User | Password | Role | Can do |
+|---|---|---|---|
+| `superadmin` | `dev-superadmin-pw` | super_admin | everything |
+| `manager` | `dev-manager-pw` | warehouse_manager | all reads, including `/dealers` and reports |
+| `dealer1` / `dealer2` | `dev-dealer1-pw` / `dev-dealer2-pw` | dealer (dealer 1 / 2) | products, warehouses, stock, own orders |
+| `driver` | `dev-driver-pw` | delivery | products, warehouses |
+
+Check the roles with the backend running:
+
+```powershell
+$t = (curl.exe -s -d grant_type=password -d client_id=distrohub-frontend -d username=dealer1 -d password=dev-dealer1-pw http://localhost:8080/realms/distrohub/protocol/openid-connect/token | ConvertFrom-Json).access_token
+```
+
+```powershell
+curl.exe -i http://localhost:3000/orders   # 401: no token
+```
+
+```powershell
+curl.exe -i -H "Authorization: Bearer $t" http://localhost:3000/reports/stock-summary   # 403: dealer on a staff endpoint
+```
+
+```powershell
+curl.exe -i -H "Authorization: Bearer $t" http://localhost:3000/orders   # 200: only dealer 1's orders
+```

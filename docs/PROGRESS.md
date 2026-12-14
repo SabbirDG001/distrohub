@@ -9,3 +9,8 @@
 - Works: `apps/backend` REST API with migrations + seed; `POST /orders` reserves stock on the primary (row locks), list/report endpoints read from the replica; `/health` and `/metrics`; 4 tests pass.
 - Check: README "Backend" section, then `npm test -w @distrohub/backend` and `curl localhost:3000/products`.
 - Gaps: no auth; no approve/dispatch/shipment endpoints; serial numbers are not assigned to orders; no pagination (`/orders` returns the latest 100).
+
+## Phase 3: login with Keycloak (OAuth)
+- Works: compose imports realm `distrohub` (`deploy/keycloak/realm.json`) with four roles and test users; the backend verifies JWTs and enforces roles per endpoint; dealers see and place only their own orders; 7 tests pass.
+- Check: README "Login (Keycloak)" section (401 without token, 403 dealer on a report, 200 own orders), then `npm test -w @distrohub/backend`.
+- Gaps: password grant is on for curl/tests (dev only); `delivery` can only read products and warehouses (no shipment endpoints yet); dealers see all warehouse stock; the gateway does not check tokens until Phase 4.

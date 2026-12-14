@@ -1,0 +1,102 @@
+{
+  "realm": "distrohub",
+  "enabled": true,
+  "roles": {
+    "realm": [
+      { "name": "super_admin" },
+      { "name": "warehouse_manager" },
+      { "name": "dealer" },
+      { "name": "delivery" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "distrohub-frontend",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": ["http://localhost:5173/*"],
+      "webOrigins": ["http://localhost:5173"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [
+        {
+          "name": "dealer_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "dealer_id",
+            "claim.name": "dealer_id",
+            "jsonType.label": "int",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "components": {
+    "org.keycloak.userprofile.UserProfileProvider": [
+      {
+        "providerId": "declarative-user-profile",
+        "config": {
+          "kc.user.profile.config": [
+            "{\"attributes\":[{\"name\":\"username\",\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\"]}},{\"name\":\"email\",\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"firstName\",\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"lastName\",\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"dealer_id\",\"permissions\":{\"view\":[\"admin\"],\"edit\":[\"admin\"]}}]}"
+          ]
+        }
+      }
+    ]
+  },
+  "users": [
+    {
+      "username": "superadmin",
+      "enabled": true,
+      "email": "superadmin@distrohub.test",
+      "emailVerified": true,
+      "firstName": "Super",
+      "lastName": "Admin",
+      "credentials": [{ "type": "password", "value": "dev-superadmin-pw", "temporary": false }],
+      "realmRoles": ["super_admin"]
+    },
+    {
+      "username": "manager",
+      "enabled": true,
+      "email": "manager@distrohub.test",
+      "emailVerified": true,
+      "firstName": "Warehouse",
+      "lastName": "Manager",
+      "credentials": [{ "type": "password", "value": "dev-manager-pw", "temporary": false }],
+      "realmRoles": ["warehouse_manager"]
+    },
+    {
+      "username": "dealer1",
+      "enabled": true,
+      "email": "dealer1@distrohub.test",
+      "emailVerified": true,
+      "firstName": "Dealer",
+      "lastName": "One",
+      "attributes": { "dealer_id": ["1"] },
+      "credentials": [{ "type": "password", "value": "dev-dealer1-pw", "temporary": false }],
+      "realmRoles": ["dealer"]
+    },
+    {
+      "username": "dealer2",
+      "enabled": true,
+      "email": "dealer2@distrohub.test",
+      "emailVerified": true,
+      "firstName": "Dealer",
+      "lastName": "Two",
+      "attributes": { "dealer_id": ["2"] },
+      "credentials": [{ "type": "password", "value": "dev-dealer2-pw", "temporary": false }],
+      "realmRoles": ["dealer"]
+    },
+    {
+      "username": "driver",
+      "enabled": true,
+      "email": "driver@distrohub.test",
+      "emailVerified": true,
+      "firstName": "Delivery",
+      "lastName": "Driver",
+      "credentials": [{ "type": "password", "value": "dev-driver-pw", "temporary": false }],
+      "realmRoles": ["delivery"]
+    }
+  ]
+}

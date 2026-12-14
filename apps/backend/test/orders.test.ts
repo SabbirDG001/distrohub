@@ -1,27 +1,22 @@
-// Needs the compose stack up, then `npm run migrate` and `npm run seed`.
 // State is checked on the primary so replica lag cannot make these flaky.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import type { AddressInfo } from 'node:net';
-import { app } from '../src/app.ts';
-import { read, write } from '../src/db.ts';
+import { write } from '../src/db.ts';
+import { serve, token } from './helpers.ts';
 
 let url: string;
-let server: ReturnType<typeof app.listen>;
+let close: () => Promise<void>;
+let authorization: string;
 
 before(async () => {
-  server = app.listen(0);
-  await new Promise((resolve) => server.once('listening', resolve));
-  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  ({ url, close } = await serve());
+  authorization = `Bearer ${await token('superadmin')}`;
 });
 
-after(async () => {
-  server.close();
-  await Promise.all([write.end(), read.end()]);
-});
+after(() => close());
 
 const order = (body: unknown) =>
-  fetch(`${url}/orders`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  fetch(`${url}/orders`, { method: 'POST', headers: { 'content-type': 'application/json', authorization }, body: JSON.stringify(body) });
 
 const stock = async (warehouseId: number, productId: number) =>
   (await write.query('SELECT quantity, reserved FROM stock WHERE warehouse_id = $1 AND product_id = $2', [warehouseId, productId]))
@@ -46,7 +41,7 @@ test('placing an order reserves stock and writes order and audit rows', async ()
   assert.equal(body.status, 'placed');
   assert.equal(body.total, '73500.00');
   assert.deepEqual(await stock(1, 1), { quantity: beforeStock.quantity, reserved: beforeStock.reserved + 3 });
-  const audit = await write.query(`SELECT 1 FROM audit_log WHERE action = 'order.placed' AND entity_id = $1`, [body.id]);
+  const audit = await write.query(`SELECT 1 FROM audit_log WHERE action = 'order.placed' AND actor = 'superadmin' AND entity_id = $1`, [body.id]);
   assert.equal(audit.rowCount, 1);
 });
 
