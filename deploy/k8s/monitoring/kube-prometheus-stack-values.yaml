@@ -53,9 +53,16 @@ grafana:
     passwordKey: admin-password
   env:
     GF_PLUGINS_PREINSTALL_DISABLED: "true"
+  # Grafana 13 spun at several CPU cores with SQLITE_BUSY errors until alerting and live were off
+  grafana.ini:
+    unified_alerting: { enabled: false }
+    alerting: { enabled: false }
+    live: { max_connections: 0 }
+    analytics: { reporting_enabled: false, check_for_updates: false, check_for_plugin_updates: false }
+    news: { news_feed_enabled: false }
   resources:
-    requests: { cpu: 50m, memory: 160Mi }
-    limits: { memory: 384Mi }
+    requests: { cpu: 50m, memory: 192Mi }
+    limits: { cpu: 500m, memory: 512Mi }
   sidecar:
     resources:
       requests: { cpu: 5m, memory: 64Mi }
