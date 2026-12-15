@@ -43,9 +43,15 @@ test('roles are enforced per endpoint', async () => {
 test('a dealer sees and places only their own orders', async () => {
   const item = { warehouseId: 1, items: [{ productId: 1, qty: 1 }] };
   assert.equal((await post('/orders', tokens.dealer1!, { dealerId: 2, ...item })).status, 403);
-  const res = await get('/orders', tokens.dealer1);
-  assert.equal(res.status, 200);
-  const orders = (await res.json()) as { dealer_id: number }[];
-  assert.ok(orders.length > 0, 'seed data has orders for dealer 1');
+  // the seed has no orders, so place one; the list is read from the replica, which may lag
+  assert.equal((await post('/orders', tokens.dealer1!, { dealerId: 1, ...item })).status, 201);
+  let orders: { dealer_id: number }[] = [];
+  for (let i = 0; i < 20 && !orders.length; i++) {
+    if (i) await new Promise((resolve) => setTimeout(resolve, 50));
+    const res = await get('/orders', tokens.dealer1);
+    assert.equal(res.status, 200);
+    orders = (await res.json()) as typeof orders;
+  }
+  assert.ok(orders.length > 0, 'dealer 1 sees the order just placed');
   assert.deepEqual([...new Set(orders.map((o) => o.dealer_id))], [1]);
 });

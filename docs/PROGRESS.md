@@ -29,3 +29,8 @@
 - Works: product image and CSV upload via presigned MinIO URLs (DB keeps key, size, type); backend publishes Kafka events (`packages/shared`); `apps/workers` makes invoice/challan PDFs, low-stock notifications, CSV imports and the audit log, with retry and a `dead-letter` topic; 14 backend + 3 gateway + 8 workers tests pass.
 - Check: README "Files, events and workers" section; run the workers with `npm start -w @distrohub/workers` (health and metrics on :3100).
 - Gaps: no outbox (an event is lost if Kafka is down right after commit); upload size is checked only after the PUT; CSV import does not change stock; no notifications screen; `auth.test.ts` fails on the first run after a fresh seed (no orders yet), passes on the next.
+
+## Phase 7: Docker images and the kind cluster
+- Works: non-root multi-stage images (frontend 92 MB, gateway 283 MB, backend 305 MB, workers 295 MB), each healthy when run alone; `deploy/cluster-up.ps1` creates the 3-node kind cluster with 2 Ingress-NGINX replicas and loads the images; re-runnable; `auth.test.ts` no longer needs existing orders (14 backend tests pass after a fresh seed).
+- Check: `pwsh deploy/cluster-up.ps1`, then `kubectl get pods -n ingress-nginx` (2 Running), `docker exec distrohub-worker crictl images` (4 distrohub images) and `curl localhost` (404).
+- Gaps for Phase 8: the frontend calls `/api` and `/auth`, so the Ingress must strip `/api` and Keycloak needs `KC_HTTP_RELATIVE_PATH=/auth` plus `http://localhost/*` redirect URIs; raise Docker Desktop to 10–12 GB first; Ingress-NGINX is retired upstream (kept: fixed architecture).

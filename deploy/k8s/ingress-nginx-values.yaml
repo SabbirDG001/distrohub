@@ -1,0 +1,23 @@
+controller:
+  # the two load balancers
+  replicaCount: 2
+  service:
+    type: NodePort
+    nodePorts:
+      http: 30080 # must match deploy/kind-config.yaml
+      https: 30443
+  resources:
+    requests:
+      cpu: 50m
+      memory: 90Mi
+  # prefer one controller per worker node
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: ingress-nginx
+                app.kubernetes.io/component: controller
