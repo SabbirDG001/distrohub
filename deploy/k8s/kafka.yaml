@@ -1,0 +1,81 @@
+# Strimzi: one KRaft node that is both controller and broker. Bootstrap: kafka-kafka-bootstrap:9092
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: dual
+  namespace: distrohub
+  labels: { strimzi.io/cluster: kafka }
+spec:
+  replicas: 1
+  roles: [controller, broker]
+  storage:
+    type: persistent-claim
+    size: 1Gi
+    deleteClaim: true
+  jvmOptions:
+    "-Xms": 256m
+    "-Xmx": 384m
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 768Mi }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: kafka
+  namespace: distrohub
+spec:
+  kafka:
+    listeners:
+      - { name: plain, port: 9092, type: internal, tls: false }
+    config:
+      offsets.topic.replication.factor: 1
+      transaction.state.log.replication.factor: 1
+      transaction.state.log.min.isr: 1
+      default.replication.factor: 1
+      min.insync.replicas: 1
+      group.initial.rebalance.delay.ms: 0
+  entityOperator:
+    topicOperator:
+      jvmOptions:
+        "-Xms": 64m
+        "-Xmx": 128m
+      resources:
+        requests: { cpu: 20m, memory: 200Mi }
+        limits: { memory: 320Mi }
+# the names in packages/shared/src/events.ts
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata: { name: order.placed, namespace: distrohub, labels: { strimzi.io/cluster: kafka } }
+spec: { partitions: 3, replicas: 1 }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata: { name: stock.updated, namespace: distrohub, labels: { strimzi.io/cluster: kafka } }
+spec: { partitions: 3, replicas: 1 }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata: { name: shipment.dispatched, namespace: distrohub, labels: { strimzi.io/cluster: kafka } }
+spec: { partitions: 3, replicas: 1 }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata: { name: stock.low, namespace: distrohub, labels: { strimzi.io/cluster: kafka } }
+spec: { partitions: 3, replicas: 1 }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata: { name: audit, namespace: distrohub, labels: { strimzi.io/cluster: kafka } }
+spec: { partitions: 3, replicas: 1 }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata: { name: import.requested, namespace: distrohub, labels: { strimzi.io/cluster: kafka } }
+spec: { partitions: 3, replicas: 1 }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata: { name: dead-letter, namespace: distrohub, labels: { strimzi.io/cluster: kafka } }
+spec: { partitions: 3, replicas: 1 }

@@ -1,0 +1,47 @@
+# http://localhost: / -> frontend, /auth -> Keycloak, /api -> gateway. http://minio.localhost -> MinIO.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: main
+  namespace: distrohub
+  annotations:
+    # Keycloak's response headers overflow the 4k default
+    nginx.ingress.kubernetes.io/proxy-buffer-size: 16k
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - { path: /auth, pathType: Prefix, backend: { service: { name: keycloak, port: { number: 8080 } } } }
+          - { path: /, pathType: Prefix, backend: { service: { name: frontend, port: { number: 80 } } } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api
+  namespace: distrohub
+  annotations:
+    # the gateway serves /products, not /api/products
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - { path: /api(/|$)(.*), pathType: ImplementationSpecific, backend: { service: { name: gateway, port: { number: 4000 } } } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: minio
+  namespace: distrohub
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 10m
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: minio.localhost
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: minio, port: { number: 80 } } } }

@@ -1,0 +1,6 @@
+args:
+  # kind's kubelets use self-signed certificates
+  - --kubelet-insecure-tls
+resources:
+  requests: { cpu: 25m, memory: 40Mi }
+  limits: { memory: 64Mi }

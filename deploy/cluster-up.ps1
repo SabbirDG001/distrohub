@@ -57,4 +57,4 @@ Assert-Ok 'kind load docker-image'
 Write-Step 'Done. Ingress controller pods:'
 kubectl --context $context get pods -n ingress-nginx -o wide
 Assert-Ok 'kubectl get pods'
-Write-Host 'http://localhost/ answers 404 until Phase 8 adds the apps and their Ingress.'
+Write-Host 'Next: pwsh deploy/k8s-up.ps1 deploys everything (until then http://localhost/ answers 404).'

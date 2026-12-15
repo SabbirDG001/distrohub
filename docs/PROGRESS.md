@@ -34,3 +34,8 @@
 - Works: non-root multi-stage images (frontend 92 MB, gateway 283 MB, backend 305 MB, workers 295 MB), each healthy when run alone; `deploy/cluster-up.ps1` creates the 3-node kind cluster with 2 Ingress-NGINX replicas and loads the images; re-runnable; `auth.test.ts` no longer needs existing orders (14 backend tests pass after a fresh seed).
 - Check: `pwsh deploy/cluster-up.ps1`, then `kubectl get pods -n ingress-nginx` (2 Running), `docker exec distrohub-worker crictl images` (4 distrohub images) and `curl localhost` (404).
 - Gaps for Phase 8: the frontend calls `/api` and `/auth`, so the Ingress must strip `/api` and Keycloak needs `KC_HTTP_RELATIVE_PATH=/auth` plus `http://localhost/*` redirect URIs; raise Docker Desktop to 10–12 GB first; Ingress-NGINX is retired upstream (kept: fixed architecture).
+
+## Phase 8: everything on Kubernetes
+- Works: `deploy/k8s-up.ps1` (re-runnable) deploys CloudNativePG (primary + replica), Strimzi Kafka, Redis, MinIO, Keycloak and the apps to namespace `distrohub` behind http://localhost (`/`, `/api`, `/auth`; files on http://minio.localhost), with backend HPA; order → approve → dispatch → PDFs checked in a browser; the app survived deleting an ingress pod; nodes use about 6 GB.
+- Check: `pwsh deploy/cluster-up.ps1`, `pwsh deploy/k8s-up.ps1`, then `kubectl get pods,hpa -n distrohub` and `kubectl top nodes`.
+- Gaps: dev secrets are inline in the script; Keycloak uses its dev DB and Redis has no volume; one Kafka node; the first run can time out on slow image pulls (re-run it); Compose and the cluster keep separate data.

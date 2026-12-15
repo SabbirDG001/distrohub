@@ -1,0 +1,23 @@
+# CloudNativePG: 1 primary + 1 streaming replica. Services: pg-rw (primary), pg-ro (replica).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg
+  namespace: distrohub
+spec:
+  instances: 2
+  bootstrap:
+    initdb:
+      database: distrohub
+      owner: distrohub
+      secret:
+        name: pg-app
+  storage:
+    size: 1Gi
+  postgresql:
+    parameters:
+      shared_buffers: 64MB
+      max_connections: "100"
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 256Mi }

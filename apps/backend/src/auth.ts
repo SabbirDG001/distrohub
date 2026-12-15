@@ -6,7 +6,8 @@ export type User = { username: string; roles: string[]; dealerId: number | null 
 
 const issuer = process.env.KEYCLOAK_ISSUER;
 if (!issuer) throw new Error('KEYCLOAK_ISSUER is not set');
-const jwks = createRemoteJWKSet(new URL(`${issuer}/protocol/openid-connect/certs`));
+// inside the cluster the issuer host (localhost) is not reachable, so the keys come from the Keycloak Service
+const jwks = createRemoteJWKSet(new URL(process.env.KEYCLOAK_JWKS_URL || `${issuer}/protocol/openid-connect/certs`));
 
 export const auth: RequestHandler = async (req, res, next) => {
   const token = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];

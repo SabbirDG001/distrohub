@@ -1,0 +1,45 @@
+# Presigned URLs are signed for http://minio.localhost: the browser resolves *.localhost to this
+# machine (Ingress), and pods resolve it through hostAliases to the fixed ClusterIP below.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: minio-data, namespace: distrohub }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 1Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: minio, namespace: distrohub }
+spec:
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: minio } }
+  template:
+    metadata: { labels: { app: minio } }
+    spec:
+      securityContext: { fsGroup: 65532 }
+      containers:
+        - name: minio
+          # same pinned build as deploy/docker-compose.yml
+          image: cgr.dev/chainguard/minio@sha256:f6ecf956e424c4c2e1fc441a1066a49bf6fc941712572799185bc9670a595990
+          args: [server, /data]
+          env:
+            - { name: MINIO_ROOT_USER, valueFrom: { secretKeyRef: { name: minio, key: user } } }
+            - { name: MINIO_ROOT_PASSWORD, valueFrom: { secretKeyRef: { name: minio, key: password } } }
+            - { name: MINIO_API_CORS_ALLOW_ORIGIN, value: "http://localhost" }
+          ports: [{ containerPort: 9000 }]
+          readinessProbe: { httpGet: { path: /minio/health/ready, port: 9000 } }
+          livenessProbe: { httpGet: { path: /minio/health/live, port: 9000 } }
+          volumeMounts: [{ name: data, mountPath: /data }]
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 384Mi }
+      volumes:
+        - { name: data, persistentVolumeClaim: { claimName: minio-data } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: minio, namespace: distrohub }
+spec:
+  clusterIP: 10.96.100.100 # must match the hostAliases in apps.yaml
+  selector: { app: minio }
+  ports: [{ port: 80, targetPort: 9000 }]

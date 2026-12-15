@@ -204,3 +204,9 @@ Read the dead-letter topic:
 ```powershell
 docker compose -f deploy/docker-compose.yml exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic dead-letter --from-beginning --timeout-ms 10000 --property print.headers=true
 ```
+
+## Kubernetes (kind)
+
+Needs Docker Desktop with about 8 GB. `pwsh deploy/cluster-up.ps1` (cluster, Ingress-NGINX x2, images), then `pwsh deploy/k8s-up.ps1` (stops the Compose stack and deploys everything into namespace `distrohub`). Both are safe to re-run.
+
+Open http://localhost and log in with the users above; files are served from http://minio.localhost. Compose and the cluster keep separate data.

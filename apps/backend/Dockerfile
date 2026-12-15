@@ -17,6 +17,7 @@ WORKDIR /app
 COPY --from=deps /app ./
 COPY packages/shared/src packages/shared/src
 COPY apps/backend/src apps/backend/src
+COPY apps/backend/migrations apps/backend/migrations
 USER node
 WORKDIR /app/apps/backend
 EXPOSE 3000
