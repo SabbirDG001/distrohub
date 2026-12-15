@@ -63,10 +63,10 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: gateway, namespace: distrohub }
+metadata: { name: gateway, namespace: distrohub, labels: { app: gateway } }
 spec:
   selector: { app: gateway }
-  ports: [{ port: 4000, targetPort: 4000 }]
+  ports: [{ name: http, port: 4000, targetPort: 4000 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -95,10 +95,10 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: backend, namespace: distrohub }
+metadata: { name: backend, namespace: distrohub, labels: { app: backend } }
 spec:
   selector: { app: backend }
-  ports: [{ port: 3000, targetPort: 3000 }]
+  ports: [{ name: http, port: 3000, targetPort: 3000 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -124,3 +124,10 @@ spec:
           resources:
             requests: { cpu: 50m, memory: 96Mi }
             limits: { memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: workers, namespace: distrohub, labels: { app: workers } }
+spec:
+  selector: { app: workers }
+  ports: [{ name: http, port: 3100, targetPort: 3100 }]

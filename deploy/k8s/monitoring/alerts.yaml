@@ -1,0 +1,20 @@
+# Both alerts watch the gateway: every client request passes it, also when the backend is down.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata: { name: distrohub, namespace: monitoring }
+spec:
+  groups:
+    - name: distrohub
+      rules:
+        - alert: High5xxRate
+          expr: |
+            sum(rate(http_requests_total{job="gateway",route!~"/health|/metrics",status_code=~"5.."}[1m]))
+              / sum(rate(http_requests_total{job="gateway",route!~"/health|/metrics"}[1m])) > 0.05
+          for: 1m
+          labels: { severity: critical }
+          annotations: { summary: "More than 5% of requests fail with 5xx" }
+        - alert: NotFoundSpike
+          expr: sum(rate(http_requests_total{job="gateway",status_code="404"}[2m])) > 1
+          for: 1m
+          labels: { severity: warning }
+          annotations: { summary: "More than 1 request per second answers 404" }

@@ -1,4 +1,5 @@
 import { createClient } from 'redis';
+import { cacheRequests } from './metrics.ts';
 
 if (!process.env.REDIS_URL) throw new Error('REDIS_URL is not set');
 // no offline queue: while Redis is down commands fail at once instead of hanging the request
@@ -12,6 +13,7 @@ const TTL_SECONDS = 30;
 /** Read-through cache. Redis being down is only a miss: the database still answers. */
 export async function cached(key: string, load: () => Promise<unknown>) {
   const found = await redis.get(key).catch(() => null);
+  cacheRequests.inc({ result: found === null ? 'miss' : 'hit' });
   if (found !== null) return { value: JSON.parse(found) as unknown, hit: true };
   const value = await load();
   await redis.set(key, JSON.stringify(value), { expiration: { type: 'EX', value: TTL_SECONDS } }).catch(() => {});

@@ -1,0 +1,67 @@
+# Slimmed for a 16 GB laptop: only what the DistroHub dashboard and alerts need.
+defaultRules: { create: false }
+nodeExporter: { enabled: false }
+kubeApiServer: { enabled: false }
+kubelet: { enabled: false }
+kubeControllerManager: { enabled: false }
+coreDns: { enabled: false }
+kubeEtcd: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeProxy: { enabled: false }
+
+kube-state-metrics:
+  collectors: [pods] # pod restarts
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 64Mi }
+
+prometheusOperator:
+  admissionWebhooks: { enabled: false }
+  tls: { enabled: false }
+  resources:
+    requests: { cpu: 20m, memory: 48Mi }
+    limits: { memory: 96Mi }
+  prometheusConfigReloader:
+    resources:
+      requests: { cpu: 5m, memory: 16Mi }
+      limits: { memory: 48Mi }
+
+prometheus:
+  prometheusSpec:
+    retention: 2d
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    # pick up the ServiceMonitor, PodMonitor and rules in this folder, which lack the chart's label
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 50m, memory: 256Mi }
+      limits: { memory: 512Mi }
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 5m, memory: 32Mi }
+      limits: { memory: 64Mi }
+
+grafana:
+  defaultDashboardsEnabled: false
+  admin: # Secret created by monitoring-up.ps1
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  env:
+    GF_PLUGINS_PREINSTALL_DISABLED: "true"
+  resources:
+    requests: { cpu: 50m, memory: 160Mi }
+    limits: { memory: 384Mi }
+  sidecar:
+    resources:
+      requests: { cpu: 5m, memory: 64Mi }
+      limits: { memory: 128Mi }
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      uid: loki
+      url: http://loki:3100

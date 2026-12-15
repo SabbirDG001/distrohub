@@ -1,0 +1,18 @@
+# What Prometheus scrapes besides itself and kube-state-metrics.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: { name: distrohub-apps, namespace: monitoring }
+spec:
+  namespaceSelector: { matchNames: [distrohub] }
+  selector:
+    matchExpressions: [{ key: app, operator: In, values: [gateway, backend, workers] }]
+  endpoints: [{ port: http, path: /metrics }]
+---
+# CloudNativePG's built-in exporter (database connections)
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata: { name: distrohub-postgres, namespace: monitoring }
+spec:
+  namespaceSelector: { matchNames: [distrohub] }
+  selector: { matchLabels: { cnpg.io/cluster: pg } }
+  podMetricsEndpoints: [{ port: metrics }]

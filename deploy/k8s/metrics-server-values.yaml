@@ -3,4 +3,4 @@ args:
   - --kubelet-insecure-tls
 resources:
   requests: { cpu: 25m, memory: 40Mi }
-  limits: { memory: 64Mi }
+  limits: { memory: 128Mi } # at 64Mi it failed its probes and restarted

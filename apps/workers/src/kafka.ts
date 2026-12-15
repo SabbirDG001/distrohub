@@ -1,11 +1,47 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TOPICS } from '@distrohub/shared';
 import { Kafka, logLevel, Partitioners, type Consumer } from 'kafkajs';
+import client from 'prom-client';
 import { messages } from './metrics.ts';
 
 if (!process.env.KAFKA_BROKERS) throw new Error('KAFKA_BROKERS is not set');
 const kafka = new Kafka({ clientId: 'workers', brokers: process.env.KAFKA_BROKERS.split(','), logLevel: logLevel.ERROR });
 export const producer = kafka.producer({ createPartitioner: Partitioners.DefaultPartitioner });
+
+/** Messages not yet committed per group and topic, asked from Kafka each time /metrics is scraped. */
+const lagAdmin = kafka.admin();
+let lagConnected: Promise<void> | undefined;
+const watched: { groupId: string; topics: string[] }[] = [];
+new client.Gauge({
+  name: 'kafka_consumer_lag',
+  help: 'Messages not yet processed',
+  labelNames: ['group', 'topic'] as const,
+  async collect() {
+    try {
+      lagConnected ??= lagAdmin.connect().catch((err) => {
+        lagConnected = undefined;
+        throw err;
+      });
+      await lagConnected;
+      for (const { groupId, topics } of watched) {
+        for (const { topic, partitions } of await lagAdmin.fetchOffsets({ groupId, topics })) {
+          const ends = await lagAdmin.fetchTopicOffsets(topic);
+          let total = 0;
+          for (const { partition, offset } of partitions) {
+            const end = ends.find((e) => e.partition === partition)!;
+            // -1 = nothing committed yet: everything still in the partition is waiting
+            total += Number(end.high) - Number(offset === '-1' ? end.low : offset);
+          }
+          this.set({ group: groupId, topic }, total);
+        }
+      }
+    } catch (err) {
+      // the rest of /metrics must still answer while Kafka is down
+      this.reset();
+      console.error(`consumer lag unavailable: ${(err as Error).message}`);
+    }
+  },
+});
 
 /** Creates the topics that are missing; existing ones are left as they are. */
 export async function ensureTopics() {
@@ -49,6 +85,7 @@ export async function runConsumer(
 ): Promise<Consumer> {
   const groupId = `distrohub.${name}`;
   const consumer = kafka.consumer({ groupId });
+  watched.push({ groupId, topics });
   groups[name] = 'starting';
   consumer.on(consumer.events.GROUP_JOIN, () => (groups[name] = 'ok'));
   consumer.on(consumer.events.CRASH, () => (groups[name] = 'down'));
@@ -57,6 +94,7 @@ export async function runConsumer(
   await consumer.subscribe({ topics, fromBeginning: true });
   await consumer.run({
     eachMessage: async ({ topic, partition, message }) => {
+      const reqId = message.headers?.['x-request-id']?.toString();
       const result = await withRetry(
         () => handle(JSON.parse(String(message.value)), topic),
         async (err) => {
@@ -66,13 +104,13 @@ export async function runConsumer(
             messages: [{
               key: message.key,
               value: message.value,
-              headers: { topic, partition: String(partition), offset: message.offset, group: groupId, error: err.message },
+              headers: { ...message.headers, topic, partition: String(partition), offset: message.offset, group: groupId, error: err.message },
             }],
           });
         },
       );
       messages.inc({ group: groupId, result });
-      console.log(JSON.stringify({ group: groupId, topic, offset: message.offset, result }));
+      console.log(JSON.stringify({ reqId, group: groupId, topic, offset: message.offset, result }));
     },
   });
   return consumer;

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { TOPICS, type Events, type Topic } from '@distrohub/shared';
 import { Kafka, logLevel, Partitioners } from 'kafkajs';
+import { requestId } from './request-log.ts';
 
 if (!process.env.KAFKA_BROKERS) throw new Error('KAFKA_BROKERS is not set');
 const producer = new Kafka({
@@ -13,13 +14,13 @@ let connecting: Promise<void> | undefined;
 
 /** Swappable, so tests can record events without a broker. */
 export const bus = {
-  async send(topic: string, key: string, value: string) {
+  async send(topic: string, key: string, value: string, headers?: Record<string, string>) {
     connecting ??= producer.connect().catch((err) => {
       connecting = undefined;
       throw err;
     });
     await connecting;
-    await producer.send({ topic, messages: [{ key, value }] });
+    await producer.send({ topic, messages: [{ key, value, headers }] });
   },
 };
 
@@ -31,8 +32,9 @@ export const disconnectEvents = () => producer.disconnect();
  */
 export async function publish<T extends Topic>(topic: T, key: string | number, data: Omit<Events[T], 'eventId' | 'at'>) {
   const event = { eventId: randomUUID(), at: new Date().toISOString(), ...data };
+  const reqId = requestId.getStore();
   await bus
-    .send(topic, String(key), JSON.stringify(event))
+    .send(topic, String(key), JSON.stringify(event), reqId ? { 'x-request-id': reqId } : undefined)
     .catch((err) => console.error(`publish ${topic} ${key} failed: ${err.message}`));
 }
 

@@ -12,6 +12,12 @@ const duration = new client.Histogram({
   labelNames,
 });
 
+export const cacheRequests = new client.Counter({
+  name: 'cache_requests_total',
+  help: 'Redis cache lookups',
+  labelNames: ['result'] as const,
+});
+
 export const metrics: RequestHandler = (req, res, next) => {
   const end = duration.startTimer();
   res.on('finish', () => {
