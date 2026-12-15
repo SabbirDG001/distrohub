@@ -33,15 +33,15 @@ Install kube-prometheus-stack and Loki + Grafana Alloy into namespace monitoring
 Add a k6 load test in tests/load that logs in as a dealer and places orders. Run it against the cluster and show me the effect in Grafana and the HPA scaling. Then write docs/ARCHITECTURE.md with a diagram of the system, and a README with screenshots and a 5-minute demo script.
 
 ## Demo checklist
-- [ ] User + OAuth: log in as each role through Keycloak; each sees different menus
-- [ ] Entry + two LBs: 2 ingress-nginx controller pods; delete one and the app keeps working
-- [ ] API gateway: no token → 401; a burst → 429
-- [ ] Redis cache: dashboard faster on second visit; Grafana shows hit rate
-- [ ] FE + BE: dealer places an order; manager approves and dispatches it
+- [x] User + OAuth: log in as each role through Keycloak; each sees different menus
+- [x] Entry + two LBs: 2 ingress-nginx controller pods; delete one and the app keeps working
+- [x] API gateway: no token → 401; a burst → 429
+- [x] Redis cache: dashboard faster on second visit; Grafana shows hit rate
+- [x] FE + BE: dealer places an order; manager approves and dispatches it
 - [ ] Images / metadata: uploaded image opens from MinIO; DB row holds only the key
-- [ ] DB write / read: Postgres primary and replica pods; reports work when backend scales
-- [ ] Kafka + workers: after an order, invoice PDF in MinIO and audit log updated
-- [ ] Logs (Loki): search a request ID, see gateway, backend and worker logs together
-- [ ] Monitor + Grafana: 2xx, 404 and 5xx counts live
+- [x] DB write / read: Postgres primary and replica pods; reports work when backend scales
+- [x] Kafka + workers: after an order, invoice PDF in MinIO and audit log updated
+- [x] Logs (Loki): search a request ID, see gateway, backend and worker logs together
+- [x] Monitor + Grafana: 2xx, 404 and 5xx counts live
 - [ ] 5xx alert: scale backend to 0 for a minute; alert fires
-- [ ] Load test: k6 run; HPA adds backend pods
+- [x] Load test: k6 run; HPA adds backend pods

@@ -1,6 +1,16 @@
 # DistroHub
 
-Distribution center management system for a fictional electronics brand (learning/portfolio project). Build plan: [docs/PHASES.md](docs/PHASES.md).
+Distribution center management system for a fictional electronics brand (learning/portfolio project). Build plan: [docs/PHASES.md](docs/PHASES.md). System diagram and order flow: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+React admin panel, API gateway (JWT + Redis rate limit), Express backend on PostgreSQL (write primary, read replica), Redis cache, MinIO files, Kafka events with workers, Keycloak login. It runs on a local kind cluster behind two Ingress-NGINX pods and is watched with Prometheus, Grafana and Loki.
+
+| Dealer: place orders | Manager: approve and dispatch |
+|---|---|
+| ![Dealer orders](docs/screenshots/dealer-orders.png) | ![Manager approves](docs/screenshots/manager-order-approve.png) |
+
+| Manager menus | Super admin menus (adds Audit log) |
+|---|---|
+| ![Manager dashboard](docs/screenshots/manager-dashboard.png) | ![Super admin dashboard](docs/screenshots/superadmin-dashboard.png) |
 
 ## Local dev stack
 
@@ -210,3 +220,126 @@ docker compose -f deploy/docker-compose.yml exec kafka /opt/kafka/bin/kafka-cons
 Needs Docker Desktop with about 8 GB. `pwsh deploy/cluster-up.ps1` (cluster, Ingress-NGINX x2, images), then `pwsh deploy/k8s-up.ps1` (stops the Compose stack and deploys everything into namespace `distrohub`). Both are safe to re-run.
 
 Open http://localhost and log in with the users above; files are served from http://minio.localhost. Compose and the cluster keep separate data.
+
+## Load test (k6)
+
+`tests/load/orders.js` logs in as `dealer1` and `dealer2` (the dev password grant) and loops: place a 1-unit order, list orders, read stock. k6 runs from the `grafana/k6` Docker image, so nothing is installed on Windows. In the container, `http://host.docker.internal` reaches the kind ingress on host port 80. Keycloak pins its issuer to `http://localhost/auth`, so tokens fetched through that host still pass the gateway and backend checks.
+
+```powershell
+pwsh tests/load/run.ps1            # 10 VUs, 3.5 minutes
+pwsh tests/load/run.ps1 -Vus 5     # lighter
+pwsh tests/load/run.ps1 -Smoke     # 1 VU, 20 seconds
+```
+
+`run.ps1` raises the gateway's per-user limit from 100 to 3000 requests/minute for the run (`kubectl set env`) and always puts it back. At 100/min a dealer could send only about 1.7 requests a second, far too little to load the backend. Even at 3000, five VUs per dealer sometimes pass the limit, so a few percent of requests get **429**.
+
+Seeing it:
+
+- **Grafana** (`kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80`, http://localhost:3000/d/distrohub, `admin` / `dev-grafana-pw`): "Requests per second" shows the 2xx rise; 429s count in the yellow "4xx (not 404)" series, and 409 (out of stock) too. The latency, Redis hit rate and DB connection panels move at the same time.
+- **HPA**: `kubectl get hpa backend -n distrohub -w`. At 80% then 350% of the 70% target the backend went 2 -> 3 -> 4 pods within a minute. After the run the HPA waits out its 5-minute stabilization window, then returns to 2 (about 11 minutes after the end of the run in the reference run).
+
+![Grafana during the load test](docs/screenshots/grafana-load.png)
+
+![HPA scaling up and back down](docs/screenshots/hpa.png)
+
+Result of the reference run (10 VUs, 3.5 minutes):
+
+| | |
+|---|---|
+| requests | 18,971 (about 90/s) |
+| p95 latency | 71 ms (threshold 1000 ms) |
+| failed requests (HTTP 429) | 4.4% (threshold 5%) |
+| orders placed (201) / out of stock (409) | about 1,650 / 4,700 |
+| backend pods | 2 -> 4 |
+
+**The test uses up the seed stock** (the seed is small, so later orders get 409) and leaves about 1,600 orders in the database. Reset before a demo (this wipes all cluster data and re-creates the seed):
+
+```powershell
+kubectl delete job db-init -n distrohub; kubectl apply -f deploy/k8s/db-init-job.yaml; kubectl wait -n distrohub --for=condition=Complete job/db-init --timeout=3m; kubectl exec -n distrohub deploy/redis -- redis-cli flushdb
+```
+
+## 5-minute demo
+
+Start: `pwsh deploy/cluster-up.ps1`, `pwsh deploy/k8s-up.ps1`, `pwsh deploy/monitoring-up.ps1`, then in a separate window `kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80`. Open http://localhost and Grafana http://localhost:3000/d/distrohub (log in `admin` / `dev-grafana-pw`) in two tabs, and close the Grafana tab when done. Set up a token helper (PowerShell):
+
+```powershell
+function Get-Token($u) { (Invoke-RestMethod http://localhost/auth/realms/distrohub/protocol/openid-connect/token -Method Post -Body @{grant_type='password';client_id='distrohub-frontend';username=$u;password="dev-$u-pw"}).access_token }
+```
+
+**0:00 Login and roles (OAuth).** Sign out and in at http://localhost as `dealer1` (menus: Products, Stock, Orders), `manager` (adds Dashboard, Shipments, Dealers) and `superadmin` (adds Audit log). Password is `dev-<user>-pw`.
+
+**0:45 Two load balancers and the gateway.** Delete one ingress pod; the page keeps loading. Then no token gives 401 and a burst gives 429:
+
+```powershell
+kubectl get pods -n ingress-nginx
+```
+
+```powershell
+kubectl delete pod -n ingress-nginx (kubectl get pods -n ingress-nginx -o name | Select-Object -First 1); 1..5 | ForEach-Object { (Invoke-WebRequest http://localhost/ ).StatusCode }
+```
+
+```powershell
+(Invoke-WebRequest http://localhost/api/products -SkipHttpErrorCheck).StatusCode
+```
+
+```powershell
+$h = @{Authorization="Bearer $(Get-Token dealer2)"}; 1..120 | ForEach-Object { (Invoke-WebRequest http://localhost/api/products -Headers $h -SkipHttpErrorCheck).StatusCode } | Group-Object | Select-Object Count, Name
+```
+
+**1:30 Order flow, Kafka and workers.** As `dealer1` place an order in the UI (Orders, choose product, Place order); as `manager` approve it, then dispatch it. Then show the workers' invoice and challan messages and the audit log (as `superadmin`, Audit log screen, or the second command):
+
+```powershell
+kubectl logs -n distrohub deploy/workers --tail 30 | Select-String "invoice"
+```
+
+```powershell
+Invoke-RestMethod http://localhost/api/audit -Headers @{Authorization="Bearer $(Get-Token superadmin)"} | Select-Object -First 5 | Format-Table actor, action, entity_id
+```
+
+The PDFs are `invoices/order-<id>.pdf` and `challans/...` in the MinIO bucket `distrohub` (files are served from http://minio.localhost with presigned URLs); the database keeps only key, size and type.
+
+**2:30 Database and cache.** Primary and replica, and the cache:
+
+```powershell
+kubectl get pods -n distrohub -l cnpg.io/cluster
+```
+
+```powershell
+kubectl get svc -n distrohub | Select-String "pg-r"
+```
+
+As `manager`, open the Dashboard twice (the second visit is faster). In Grafana the "Redis cache hit rate" panel rises. Writes go to `pg-rw`, dashboards and reports read `pg-ro`.
+
+**3:15 Monitoring and logs.** In Grafana, look at the 2xx, 404 and 5xx request panel. Make a 404 and a request ID, paste the `X-Request-Id` into the "Request ID" box and the logs panel shows the gateway, backend and worker lines for it:
+
+```powershell
+(Invoke-WebRequest http://localhost/api/nothing-here -Headers @{Authorization="Bearer $(Get-Token dealer1)"} -SkipHttpErrorCheck).Headers["X-Request-Id"]
+```
+
+**3:45 5xx alert (optional, needs about 2 minutes of waiting).** Stop the backend, send a few requests, and watch `High5xxRate` fire in Prometheus (`kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090`, http://localhost:9090/alerts). Restore it after:
+
+```powershell
+kubectl scale deploy/backend -n distrohub --replicas=0
+```
+
+```powershell
+1..30 | ForEach-Object { (Invoke-WebRequest http://localhost/api/products -Headers @{Authorization="Bearer $(Get-Token dealer1)"} -SkipHttpErrorCheck).StatusCode } | Group-Object
+```
+
+```powershell
+kubectl scale deploy/backend -n distrohub --replicas=2
+```
+
+**4:15 Load test.** Run k6 and watch the HPA and the Grafana request panel:
+
+```powershell
+pwsh tests/load/run.ps1
+```
+
+```powershell
+kubectl get hpa backend -n distrohub -w
+```
+
+The k6 summary prints requests, failed rate and p95. Reset the data afterwards (see "Load test").
+
+Stop the port-forwards (Ctrl+C) and close the Grafana tab when finished.
