@@ -12,6 +12,12 @@ const TOKEN_URL = `${BASE}/auth/realms/distrohub/protocol/openid-connect/token`;
 export const options = {
   stages: __ENV.SMOKE
     ? [{ duration: '20s', target: 1 }]
+    : __ENV.QUICK
+    ? [
+        { duration: '15s', target: VUS },
+        { duration: '75s', target: VUS },
+        { duration: '10s', target: 0 },
+      ]
     : [
         { duration: '30s', target: VUS },
         { duration: '2m30s', target: VUS },

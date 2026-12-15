@@ -227,11 +227,12 @@ Open http://localhost and log in with the users above; files are served from htt
 
 ```powershell
 pwsh tests/load/run.ps1            # 10 VUs, 3.5 minutes
+pwsh tests/load/run.ps1 -Quick     # 100 seconds, for the demo
 pwsh tests/load/run.ps1 -Vus 5     # lighter
 pwsh tests/load/run.ps1 -Smoke     # 1 VU, 20 seconds
 ```
 
-`run.ps1` raises the gateway's per-user limit from 100 to 3000 requests/minute for the run (`kubectl set env`) and always puts it back. At 100/min a dealer could send only about 1.7 requests a second, far too little to load the backend. Even at 3000, five VUs per dealer sometimes pass the limit, so a few percent of requests get **429**.
+`run.ps1` raises the gateway's per-user limit from 100 to 10000 requests/minute for the run (`kubectl set env`) and always puts it back. At 100/min a dealer could send only about 1.7 requests a second, far too little to load the backend. The reference run below used 3000, where five VUs per dealer sometimes passed the limit and about 4% of requests got **429**; at 10000 (now in `run.ps1`) a 100-second `-Quick` run had 0% failed. To see 429s in Grafana, run the burst from the demo (0:45).
 
 Seeing it:
 
@@ -260,7 +261,7 @@ kubectl delete job db-init -n distrohub; kubectl apply -f deploy/k8s/db-init-job
 
 ## 5-minute demo
 
-Start: `pwsh deploy/cluster-up.ps1`, `pwsh deploy/k8s-up.ps1`, `pwsh deploy/monitoring-up.ps1`, then in a separate window `kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80`. Open http://localhost and Grafana http://localhost:3000/d/distrohub (log in `admin` / `dev-grafana-pw`) in two tabs, and close the Grafana tab when done. Set up a token helper (PowerShell):
+Start: `pwsh deploy/cluster-up.ps1`, `pwsh deploy/k8s-up.ps1`, `pwsh deploy/monitoring-up.ps1`, then in a separate window `kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80`. Open http://localhost and Grafana http://localhost:3000/d/distrohub (log in `admin` / `dev-grafana-pw`) in two tabs, and close the Grafana tab when done. The demo needs stock, so start from fresh data (the reset command in "Load test") if you ran k6 before. Set up a token helper (PowerShell):
 
 ```powershell
 function Get-Token($u) { (Invoke-RestMethod http://localhost/auth/realms/distrohub/protocol/openid-connect/token -Method Post -Body @{grant_type='password';client_id='distrohub-frontend';username=$u;password="dev-$u-pw"}).access_token }
@@ -310,13 +311,25 @@ kubectl get svc -n distrohub | Select-String "pg-r"
 
 As `manager`, open the Dashboard twice (the second visit is faster). In Grafana the "Redis cache hit rate" panel rises. Writes go to `pg-rw`, dashboards and reports read `pg-ro`.
 
-**3:15 Monitoring and logs.** In Grafana, look at the 2xx, 404 and 5xx request panel. Make a 404 and a request ID, paste the `X-Request-Id` into the "Request ID" box and the logs panel shows the gateway, backend and worker lines for it:
+**3:15 Monitoring and logs.** In Grafana, look at the 2xx, 404 and 5xx request panel. Place an order from the command line and print its request ID; paste it into the "Request ID" box (set the time range to the last 15 minutes) and the logs panel shows the gateway, backend and worker lines for that one order (the order also shows in the audit log and as an invoice in MinIO):
 
 ```powershell
-(Invoke-WebRequest http://localhost/api/nothing-here -Headers @{Authorization="Bearer $(Get-Token dealer1)"} -SkipHttpErrorCheck).Headers["X-Request-Id"]
+(Invoke-WebRequest http://localhost/api/orders -Method Post -ContentType application/json -Body '{"dealerId":1,"warehouseId":1,"items":[{"productId":1,"qty":1}]}' -Headers @{Authorization="Bearer $(Get-Token dealer1)"}).Headers["X-Request-Id"]
 ```
 
-**3:45 5xx alert (optional, needs about 2 minutes of waiting).** Stop the backend, send a few requests, and watch `High5xxRate` fire in Prometheus (`kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090`, http://localhost:9090/alerts). Restore it after:
+**3:45 Load test (100 seconds).** Run the quick k6 test in this window and watch the HPA in a second one; the backend goes from 2 to 4 pods within about 20 seconds, and the Grafana request panel shows the spike:
+
+```powershell
+pwsh tests/load/run.ps1 -Quick
+```
+
+```powershell
+kubectl get hpa backend -n distrohub -w
+```
+
+The k6 summary prints requests, failed rate and p95. The backend stays at 4 pods for about 5 more minutes before the HPA scales it back down. Reset the data afterwards (see "Load test").
+
+**Extra: 5xx alert (optional, needs about 2 minutes of waiting).** Stop the backend, send a few requests, and watch `High5xxRate` fire in Prometheus (`kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090`, http://localhost:9090/alerts). Restore it after:
 
 ```powershell
 kubectl scale deploy/backend -n distrohub --replicas=0
@@ -329,17 +342,5 @@ kubectl scale deploy/backend -n distrohub --replicas=0
 ```powershell
 kubectl scale deploy/backend -n distrohub --replicas=2
 ```
-
-**4:15 Load test.** Run k6 and watch the HPA and the Grafana request panel:
-
-```powershell
-pwsh tests/load/run.ps1
-```
-
-```powershell
-kubectl get hpa backend -n distrohub -w
-```
-
-The k6 summary prints requests, failed rate and p95. Reset the data afterwards (see "Load test").
 
 Stop the port-forwards (Ctrl+C) and close the Grafana tab when finished.
