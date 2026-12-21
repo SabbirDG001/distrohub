@@ -1,0 +1,457 @@
+# DistroHub
+
+**A distribution center management system for a fictional electronics brand, built as a full-stack, cloud-native learning and portfolio project.**
+
+Dealers place orders, warehouse managers approve and dispatch them, delivery staff track shipments and a super admin audits everything. Behind the admin panel sits a production-style stack: an API gateway with Redis rate limiting, a PostgreSQL primary/replica split, Kafka events with background workers, MinIO file storage, Keycloak login, and Prometheus, Grafana and Loki monitoring, all running on a local Kubernetes (kind) cluster.
+
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-24+-5FA04E?logo=nodedotjs&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-DC382D?logo=redis&logoColor=white)
+![Kafka](https://img.shields.io/badge/Apache_Kafka-231F20?logo=apachekafka&logoColor=white)
+![Keycloak](https://img.shields.io/badge/Keycloak-4D4D4D?logo=keycloak&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-326CE5?logo=kubernetes&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)
+![Grafana](https://img.shields.io/badge/Grafana-F46800?logo=grafana&logoColor=white)
+
+---
+
+## Table of contents
+
+- [Screenshots](#screenshots)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Tech stack](#tech-stack)
+- [Roles and permissions](#roles-and-permissions)
+- [Project structure](#project-structure)
+- [Getting started](#getting-started)
+  - [Prerequisites](#prerequisites)
+  - [Option A: local development (Docker Compose)](#option-a-local-development-docker-compose)
+  - [Option B: full stack on Kubernetes (kind)](#option-b-full-stack-on-kubernetes-kind)
+- [Test users](#test-users)
+- [API overview](#api-overview)
+- [Events and workers](#events-and-workers)
+- [Data model](#data-model)
+- [Load test](#load-test)
+- [5-minute demo](#5-minute-demo)
+- [Known limitations](#known-limitations)
+- [Documentation](#documentation)
+- [Author](#author)
+
+---
+
+## Screenshots
+
+| Dealer: place orders | Manager: approve and dispatch |
+|---|---|
+| ![Dealer orders](docs/screenshots/dealer-orders.png) | ![Manager approves](docs/screenshots/manager-order-approve.png) |
+
+| Manager menus | Super admin menus (adds Audit log) |
+|---|---|
+| ![Manager dashboard](docs/screenshots/manager-dashboard.png) | ![Super admin dashboard](docs/screenshots/superadmin-dashboard.png) |
+
+| Grafana during the load test | Backend autoscaling (HPA) |
+|---|---|
+| ![Grafana during the load test](docs/screenshots/grafana-load.png) | ![HPA scaling up and back down](docs/screenshots/hpa.png) |
+
+---
+
+## Features
+
+**Business**
+- Role-based admin panel with a different set of menus for each of the four roles
+- Order lifecycle: dealer places an order, stock is reserved, a manager approves, then dispatches it and a shipment is created
+- Stock tracking per warehouse with reserved and available counts, plus low-stock alerts
+- Dashboard with today's orders, stock by warehouse, low-stock list and a 14-day sales chart
+- Product images and bulk CSV import of products and serial numbers
+- Automatic invoice and delivery challan PDFs
+- Full audit log of who did what (super admin only)
+
+**Engineering**
+- **OAuth2 / OIDC login** with Keycloak (Authorization Code + PKCE), JWTs verified at both the gateway and the backend
+- **API gateway** that validates tokens, rate-limits each user with Redis (HTTP 429), adds an `X-Request-Id` and proxies to the backend
+- **Write/read split:** writes go to the PostgreSQL primary, dashboards and reports read from the streaming replica
+- **Redis caching** of stock counts and dashboard stats with short TTLs and targeted invalidation
+- **Event-driven workers:** Kafka topics and four independent consumer groups with retries and a dead-letter topic
+- **Presigned uploads:** browsers upload straight to MinIO, and the database stores only the file key, size and type
+- **High availability entry:** two Ingress-NGINX pods act as the load balancers, and the app stays up if one is deleted
+- **Autoscaling:** the backend scales from 2 to 4 pods at 70% CPU using an HPA
+- **Observability:** every service exposes `/health` and `/metrics`, with a Grafana dashboard, alert rules and request-ID log search across services through Loki
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  user([Browser]) --> lb["Ingress-NGINX x2<br/>(two load balancers)"]
+  lb -- "/" --> fe[Frontend<br/>React + Vite]
+  lb -- "/auth" --> kc[Keycloak<br/>OAuth2 / OIDC]
+  lb -- "/api" --> gw[API Gateway<br/>JWT, rate limit, request ID]
+  gw --> redis[(Redis)]
+  gw --> be[Backend<br/>Express REST, 2-4 pods]
+  be -- writes --> pgrw[(PostgreSQL primary)]
+  be -- "reads, reports" --> pgro[(PostgreSQL replica)]
+  pgrw -. replication .-> pgro
+  be -- cache --> redis
+  be -- "presigned URLs" --> minio[(MinIO)]
+  be -- publish --> kafka{{Kafka}}
+  kafka --> workers["Workers<br/>invoice, low-stock, CSV import, audit"]
+  workers --> minio
+  workers --> pgrw
+```
+
+Prometheus scrapes `/metrics` from the gateway, backend and workers, Grafana visualizes it, and Loki (fed by Grafana Alloy) collects pod logs.
+
+For the full system diagram and the step-by-step order flow, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+---
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | React 19, Vite, TypeScript, Tailwind CSS 4, keycloak-js |
+| API gateway | Node.js, Express 5, http-proxy-middleware, jose (JWT), Redis |
+| Backend | Node.js 24+ running TypeScript natively, Express 5, pg, kafkajs, minio, prom-client |
+| Workers | Node.js, kafkajs, pdfkit, minio, pg |
+| Database | PostgreSQL with streaming replication (CloudNativePG on Kubernetes) |
+| Cache | Redis |
+| Object storage | MinIO (S3 API) |
+| Messaging | Apache Kafka in KRaft mode (Strimzi on Kubernetes) |
+| Auth | Keycloak, OAuth2 / OpenID Connect |
+| Containers and orchestration | Docker, Docker Compose, kind, Helm, Ingress-NGINX, HPA |
+| Monitoring | Prometheus, Grafana, Loki, Grafana Alloy |
+| Testing | Node.js built-in test runner, k6 |
+
+---
+
+## Roles and permissions
+
+| Role | Frontend menus | What they can do |
+|---|---|---|
+| `super_admin` | Dashboard, Products, Stock, Orders, Shipments, Dealers, Audit log | Everything, including the audit log |
+| `warehouse_manager` | Dashboard, Products, Stock, Orders, Shipments, Dealers | All reads and reports, approve and dispatch orders, upload files |
+| `dealer` | Products, Stock, Orders | Place orders and see only their own orders |
+| `delivery` | Products, Shipments | Read products, warehouses and shipments |
+
+Roles are enforced in the backend on every endpoint, not only hidden in the UI.
+
+---
+
+## Project structure
+
+```text
+distrohub/
+├── apps/
+│   ├── frontend/        React + Vite + Tailwind admin panel
+│   ├── gateway/         JWT check, Redis rate limit, request ID, proxy
+│   ├── backend/         Express REST API, migrations, seed data, tests
+│   └── workers/         Kafka consumers (invoice, low-stock, CSV import, audit)
+├── packages/
+│   └── shared/          Kafka topics and event payload types
+├── deploy/
+│   ├── docker-compose.yml   Local dev stack
+│   ├── kind-config.yaml     3-node kind cluster
+│   ├── cluster-up.ps1       Create cluster, Ingress-NGINX, build and load images
+│   ├── k8s-up.ps1           Deploy the whole stack to Kubernetes
+│   ├── monitoring-up.ps1    Install Prometheus, Grafana, Loki, Alloy
+│   ├── keycloak/realm.json  Keycloak realm, roles and test users
+│   └── k8s/                 Manifests, Helm values, alerts, Grafana dashboard
+├── tests/load/          k6 load test
+└── docs/                Architecture, build phases, progress notes, screenshots
+```
+
+---
+
+## Getting started
+
+### Prerequisites
+
+| Tool | Needed for |
+|---|---|
+| [Docker Desktop](https://www.docker.com/products/docker-desktop/) (running) | Everything |
+| [Node.js](https://nodejs.org/) 24 or newer | Running the apps (TypeScript runs directly) |
+| [PowerShell 7](https://github.com/PowerShell/PowerShell) (`pwsh`) | Deploy scripts and the load test |
+| [kind](https://kind.sigs.k8s.io/), [Helm](https://helm.sh/), [kubectl](https://kubernetes.io/docs/tasks/tools/) | Kubernetes option only |
+
+For Kubernetes, give Docker Desktop about 10 to 12 GB of memory (the nodes use roughly 7 GB with monitoring).
+
+> **Note:** the deploy scripts expect `kind.exe` and `helm.exe` in `D:\Dev\tools\bin` and keep the kubeconfig at `D:\Dev\kube\config`. If your tools live elsewhere, change the variables at the top of `deploy/cluster-up.ps1`, `deploy/k8s-up.ps1` and `deploy/monitoring-up.ps1`.
+
+Clone the repository:
+
+```powershell
+git clone https://github.com/SabbirDG001/distrohub.git
+cd distrohub
+```
+
+### Option A: local development (Docker Compose)
+
+**1. Start the infrastructure** (PostgreSQL primary and replica, Redis, MinIO, Kafka, Keycloak):
+
+```powershell
+Copy-Item deploy/.env.example deploy/.env
+docker compose -f deploy/docker-compose.yml up -d --wait
+docker compose -f deploy/docker-compose.yml ps    # all six services should be (healthy)
+```
+
+| Service | Address | Login |
+|---|---|---|
+| PostgreSQL primary (writes) | `localhost:5432`, database `distrohub` | `distrohub` / `POSTGRES_PASSWORD` |
+| PostgreSQL replica (read-only) | `localhost:5433` | same as primary |
+| Redis | `localhost:6379` | none |
+| MinIO API / console | `localhost:9000` / http://localhost:9001 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` |
+| Kafka | `localhost:9094` | none |
+| Keycloak | http://localhost:8080 | `admin` / `KEYCLOAK_ADMIN_PASSWORD` |
+
+Check that replication works (it should print `streaming`):
+
+```powershell
+docker compose -f deploy/docker-compose.yml exec postgres-primary psql -U distrohub -tAc "select state from pg_stat_replication"
+```
+
+**2. Install dependencies, create the schema and load sample data:**
+
+```powershell
+npm install
+Copy-Item apps/backend/.env.example apps/backend/.env
+Copy-Item apps/gateway/.env.example apps/gateway/.env
+Copy-Item apps/workers/.env.example apps/workers/.env
+npm run migrate -w @distrohub/backend
+npm run seed -w @distrohub/backend       # wipes and reloads sample data
+```
+
+**3. Run the services**, each in its own terminal:
+
+```powershell
+npm start -w @distrohub/backend          # http://localhost:3000
+npm start -w @distrohub/gateway          # http://localhost:4000
+npm start -w @distrohub/workers          # health and metrics on http://localhost:3100
+npm run dev -w @distrohub/frontend       # http://localhost:5173
+```
+
+Open http://localhost:5173 and sign in with one of the [test users](#test-users).
+
+**4. Run the tests** (they need the compose stack and a seeded database; the backend tests place real orders in the dev database):
+
+```powershell
+npm test -w @distrohub/backend
+npm test -w @distrohub/gateway
+npm test -w @distrohub/workers
+```
+
+**Stop or reset the stack:**
+
+```powershell
+docker compose -f deploy/docker-compose.yml down       # stop, data is kept
+docker compose -f deploy/docker-compose.yml down -v    # reset, deletes all local data
+```
+
+### Option B: full stack on Kubernetes (kind)
+
+Run the three scripts in order. All of them are safe to re-run.
+
+```powershell
+pwsh deploy/cluster-up.ps1       # kind cluster (1 control-plane + 2 workers), 2x Ingress-NGINX, builds and loads images
+pwsh deploy/k8s-up.ps1           # stops the Compose stack, deploys everything into namespace "distrohub"
+pwsh deploy/monitoring-up.ps1    # Prometheus, Grafana, Loki and Alloy into namespace "monitoring"
+```
+
+Then open:
+
+| What | URL |
+|---|---|
+| Admin panel | http://localhost |
+| MinIO files (presigned URLs) | http://minio.localhost |
+| Grafana dashboard | http://localhost:3000/d/distrohub after the port-forward below (login `admin` / `dev-grafana-pw`) |
+
+```powershell
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80
+```
+
+Useful checks:
+
+```powershell
+kubectl get pods,hpa -n distrohub
+kubectl get pods -n ingress-nginx          # 2 controller pods
+kubectl top nodes
+```
+
+> Compose and the cluster keep separate data. If the first deploy times out on slow image pulls, just run the script again.
+
+---
+
+## Test users
+
+Keycloak imports the `distrohub` realm from [deploy/keycloak/realm.json](deploy/keycloak/realm.json). These accounts are **for local development only** (the password grant is enabled so `curl` and the tests can log in).
+
+| User | Password | Role | Notes |
+|---|---|---|---|
+| `superadmin` | `dev-superadmin-pw` | super_admin | Everything |
+| `manager` | `dev-manager-pw` | warehouse_manager | All reads, approve and dispatch |
+| `dealer1` | `dev-dealer1-pw` | dealer | Orders for dealer 1 only |
+| `dealer2` | `dev-dealer2-pw` | dealer | Orders for dealer 2 only |
+| `driver` | `dev-driver-pw` | delivery | Products, warehouses, shipments |
+
+**Try the main flow:** sign in as `dealer1` and place an order, then sign in as `manager` to approve and dispatch it on the Orders page, and as `driver` to see the shipment.
+
+---
+
+## API overview
+
+All endpoints except `/health` and `/metrics` need a Keycloak access token. In the full stack, call them through the gateway (`http://localhost:4000`, or `http://localhost/api` on Kubernetes).
+
+| Method | Endpoint | Roles | Notes |
+|---|---|---|---|
+| GET | `/products` | all | Includes presigned image URLs |
+| GET | `/warehouses` | all | |
+| GET | `/stock?warehouse_id=` | staff, dealer | Cached in Redis for 30 s (`X-Cache: HIT/MISS`) |
+| GET | `/orders` | staff, dealer | Dealers see only their own |
+| POST | `/orders` | super_admin, dealer | `{"dealerId":1,"warehouseId":1,"items":[{"productId":1,"qty":2}]}` |
+| POST | `/orders/:id/approve` | staff | |
+| POST | `/orders/:id/dispatch` | staff | Creates the shipment |
+| GET | `/shipments` | staff, delivery | |
+| GET | `/dealers` | staff | |
+| GET | `/reports/stock-summary` | staff | Cached in Redis |
+| GET | `/reports/sales` | staff | Last 14 days |
+| GET | `/audit` | super_admin | Latest 100 entries |
+| POST | `/uploads` | staff | Returns a presigned MinIO upload URL |
+| POST | `/products/:id/image` | staff | Records an uploaded product image |
+| POST | `/imports` | staff | Queues a CSV import |
+| GET | `/health`, `/metrics` | public | |
+
+*staff = `super_admin` and `warehouse_manager`.*
+
+**Quick check with curl:**
+
+```powershell
+$t = (curl.exe -s -d grant_type=password -d client_id=distrohub-frontend -d username=dealer1 -d password=dev-dealer1-pw http://localhost:8080/realms/distrohub/protocol/openid-connect/token | ConvertFrom-Json).access_token
+
+curl.exe -i http://localhost:4000/orders                                             # 401: no token
+curl.exe -i -H "Authorization: Bearer $t" http://localhost:4000/reports/stock-summary   # 403: dealer on a staff endpoint
+curl.exe -i -H "Authorization: Bearer $t" http://localhost:4000/orders               # 200: only dealer 1's orders
+```
+
+The gateway allows `RATE_LIMIT` requests per user per minute (default 100) and then answers `429`.
+
+---
+
+## Events and workers
+
+The backend publishes events to Kafka (payload types live in `packages/shared`), and four worker consumer groups react to them.
+
+| Consumer group | Topic | What it does |
+|---|---|---|
+| `distrohub.invoice` | `order.placed`, `shipment.dispatched` | Generates the invoice and delivery challan PDF in MinIO (`invoices/`, `challans/`) |
+| `distrohub.low-stock` | `stock.low` | Writes a log line and a `notifications` row |
+| `distrohub.csv-import` | `import.requested` | Imports products and serial numbers from an uploaded CSV |
+| `distrohub.audit` | `audit` | Writes the `audit_log` rows |
+
+A failing message is retried 3 times and then copied to the `dead-letter` topic with the reason in its headers. `WORKERS=audit,invoice` in the environment runs only some of the consumers.
+
+**CSV import format** (first line exactly as shown, `serial` and `warehouse_id` may be empty, no quoted fields):
+
+```text
+model,category,price,serial,warehouse_id
+FrostLine 420L,fridge,61000,FL420-0001,1
+```
+
+---
+
+## Data model
+
+Migrations are in `apps/backend/migrations`. The seed script (`npm run seed -w @distrohub/backend`) loads 3 warehouses (Dhaka Central, Chattogram Port, Khulna Hub), 16 products across fridges, TVs, ACs and phones, and 10 dealers.
+
+| Table | Purpose |
+|---|---|
+| `products` | Model, category (`fridge`, `tv`, `ac`, `phone`), price, optional image key |
+| `warehouses` | Distribution centers |
+| `stock` | Quantity and reserved units per warehouse and product |
+| `serial_numbers` | Individual units with status `in_stock`, `reserved` or `sold` |
+| `dealers` | Customers who place orders |
+| `orders`, `order_items` | Orders with status `placed`, `approved`, `dispatched` or `cancelled` |
+| `shipments` | Carrier, tracking number and dispatch status |
+| `files` | Metadata (key, size, content type) of files stored in MinIO |
+| `notifications` | Low-stock notifications created by the workers |
+| `audit_log` | Who did what, with a JSON payload |
+
+---
+
+## Load test
+
+`tests/load/orders.js` is a [k6](https://k6.io/) script that logs in as `dealer1` and `dealer2` and loops: place a 1-unit order, list orders, read stock. k6 runs from the `grafana/k6` Docker image, so nothing needs to be installed on Windows.
+
+```powershell
+pwsh tests/load/run.ps1            # 10 virtual users, 3.5 minutes
+pwsh tests/load/run.ps1 -Quick     # 100 seconds, good for a demo
+pwsh tests/load/run.ps1 -Vus 5     # lighter
+pwsh tests/load/run.ps1 -Smoke     # 1 user, 20 seconds
+```
+
+The script raises the gateway's per-user limit for the duration of the run and always restores it afterwards. Watch the effect in Grafana and with `kubectl get hpa backend -n distrohub -w`.
+
+**Reference run (10 virtual users, 3.5 minutes):**
+
+| Metric | Result |
+|---|---|
+| Requests | 18,971 (about 90 per second) |
+| p95 latency | 71 ms (threshold 1000 ms) |
+| Failed requests (HTTP 429) | 4.4% (threshold 5%) |
+| Orders placed (201) / out of stock (409) | about 1,650 / 4,700 |
+| Backend pods | 2 to 4, then back to 2 after the run |
+
+> The test uses up the small seed stock and leaves about 1,600 orders in the database. Re-create the seed data before a demo (this wipes all cluster data):
+>
+> ```powershell
+> kubectl delete job db-init -n distrohub; kubectl apply -f deploy/k8s/db-init-job.yaml; kubectl wait -n distrohub --for=condition=Complete job/db-init --timeout=3m; kubectl exec -n distrohub deploy/redis -- redis-cli flushdb
+> ```
+
+---
+
+## 5-minute demo
+
+Start the cluster (`cluster-up.ps1`, `k8s-up.ps1`, `monitoring-up.ps1`), open http://localhost and the Grafana dashboard in two tabs, and use fresh seed data.
+
+| Time | Topic | What to show |
+|---|---|---|
+| 0:00 | Login and roles (OAuth) | Sign in as `dealer1`, `manager` and `superadmin`. Each sees different menus |
+| 0:45 | Two load balancers and the gateway | Delete one Ingress-NGINX pod and the page keeps loading. No token gives 401, a burst of requests gives 429 |
+| 1:30 | Order flow, Kafka and workers | Dealer places an order, manager approves and dispatches it, workers create the invoice and challan, audit log updates |
+| 2:30 | Database and cache | Primary and replica pods, and the Redis cache hit rate rising in Grafana |
+| 3:15 | Monitoring and logs | 2xx, 404 and 5xx panels, then search one request ID in Loki to see gateway, backend and worker logs together |
+| 3:45 | Load test | `pwsh tests/load/run.ps1 -Quick` while watching the HPA take the backend from 2 to 4 pods |
+| Extra | 5xx alert | Scale the backend to 0 and watch the `High5xxRate` alert fire in Prometheus |
+
+---
+
+## Known limitations
+
+This is a learning project, so some things are intentionally simple:
+
+- Dev secrets and test-user passwords are inline and must never be used in production
+- No transactional outbox, so a Kafka event can be lost if Kafka is down right after a database commit
+- Single-node Kafka, and Keycloak uses its built-in dev database
+- Fixed-window rate limiting allows short bursts at the window edge
+- Prometheus and Loki data is not persisted across pod restarts, and Alertmanager has no receiver
+- No order cancel or deliver actions in the UI, no pagination (lists return the latest 100), and no frontend tests
+- CSV import adds products and serial numbers but does not change stock
+
+Per-phase notes on what works and the remaining gaps are in [docs/PROGRESS.md](docs/PROGRESS.md).
+
+---
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): system diagram, order flow and design notes
+- [docs/PHASES.md](docs/PHASES.md): the 10 build phases and the demo checklist
+- [docs/PROGRESS.md](docs/PROGRESS.md): what was built in each phase, how to check it and known gaps
+
+---
+
+## Co-Author
+
+**Kuldip Saha Mugdha**
+
+Built as a learning and portfolio project to practice designing, containerizing, deploying and monitoring a multi-service system.
