@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DistroHub: how it works</title>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<nav><b>DistroHub</b><a href="index.html" aria-current="page">Architecture</a><a href="api.html">API reference</a></nav>
+<main>
+  <h1>How DistroHub works</h1>
+  <p class="lead">A distribution-center system on a local Kubernetes cluster. Click any box for what it is, what it does here and how to see it in the demo.</p>
+  <div class="legend">
+    <span><i class="k-our"></i>Our code</span>
+    <span><i class="k-svc"></i>Ready-made service</span>
+    <span><i class="k-ent"></i>Entry (browser, load balancers)</span>
+  </div>
+  <div class="stepper">
+    <button class="primary" id="follow">Follow one order</button>
+    <button id="prev" disabled>&larr; Back</button>
+    <button id="next">Next &rarr;</button>
+    <button id="reset" disabled>Reset</button>
+    <p id="steptext" aria-live="polite">Walk one dealer order from login to the manager's dashboard in 7 steps.</p>
+  </div>
+  <div class="diagram"><svg id="map" viewBox="0 0 1360 765" role="group" aria-label="DistroHub architecture, left to right"></svg></div>
+</main>
+
+<dialog id="info" aria-labelledby="info-title">
+  <div class="head"><h2 id="info-title"></h2><span class="tag" id="info-tag"></span><button id="info-close" aria-label="Close">&times;</button></div>
+  <div class="body" id="info-body"></div>
+</dialog>
+
+<script>
+// ---- diagram data -------------------------------------------------------
+const B = (x, y, w, h, ...lines) => ({ x, y, w, h, lines });
+const NODES = [
+  { id: 'browser', cls: 'ent', boxes: [B(20, 270, 130, 80, 'Browser', '4 roles', 'dealer · manager', 'admin · delivery')] },
+  { id: 'ingress', cls: 'ent', boxes: [B(200, 250, 130, 50, 'Ingress-NGINX', 'load balancer 1'), B(200, 320, 130, 50, 'Ingress-NGINX', 'load balancer 2')] },
+  { id: 'frontend', cls: 'our', boxes: [B(410, 70, 170, 60, 'Frontend ×2', 'React + Vite + Tailwind')] },
+  { id: 'gateway', cls: 'our', boxes: [B(410, 270, 170, 80, 'API gateway ×2', 'JWT · rate limit', 'request ID')] },
+  { id: 'keycloak', cls: 'svc', boxes: [B(410, 470, 170, 60, 'Keycloak', 'OAuth2 / OIDC login')] },
+  { id: 'backend', cls: 'our', boxes: [B(660, 250, 150, 120, 'Backend', 'Node + Express REST', 'HPA: 2 → 4 pods')] },
+  { id: 'pgrw', cls: 'svc', boxes: [B(910, 60, 160, 50, 'PostgreSQL primary', 'pg-rw · writes')] },
+  { id: 'pgro', cls: 'svc', boxes: [B(910, 140, 160, 50, 'PostgreSQL replica', 'pg-ro · reads')] },
+  { id: 'minio', cls: 'svc', boxes: [B(910, 225, 160, 55, 'MinIO (S3)', 'images · PDFs · CSVs')] },
+  { id: 'redis', cls: 'svc', boxes: [B(910, 320, 160, 55, 'Redis', 'cache · rate limits')] },
+  { id: 'kafka', cls: 'svc', boxes: [B(910, 450, 160, 140, 'Kafka (Strimzi)', 'order.placed', 'stock.updated', 'shipment.dispatched', 'stock.low', 'audit')] },
+  { id: 'workers', cls: 'our', boxes: [B(1150, 450, 160, 140, 'Workers', 'invoice PDF', 'low-stock alert', 'CSV import', 'audit log writer')] },
+  { id: 'k8s', cls: 'svc', boxes: [B(196, 30, 330, 28, 'Kubernetes · kind cluster (3 nodes) · HPA')] },
+  { id: 'loki', cls: 'svc', boxes: [B(240, 662, 180, 48, 'Loki + Alloy', 'pod logs')] },
+  { id: 'graf', cls: 'svc', boxes: [B(480, 662, 180, 48, 'Grafana', 'dashboards')] },
+  { id: 'prom', cls: 'svc', boxes: [B(720, 662, 180, 48, 'Prometheus', 'metrics · alerts')] },
+];
+// d = path, dot = dashed, l = [x, y, text, anchor]
+const EDGES = [
+  { id: 'a-br-i1', d: 'M150 300 L200 275' },
+  { id: 'a-br-i2', d: 'M150 320 L200 345' },
+  { id: 'a-ing-fe', d: 'M330 310 L410 100', l: [380, 200, '/', 'start'] },
+  { id: 'a-ing-gw', d: 'M330 310 L410 310', l: [370, 303, '/api', 'middle'] },
+  { id: 'a-ing-kc', d: 'M330 310 L410 500', l: [378, 420, '/auth', 'start'] },
+  { id: 'a-gw-kc', d: 'M480 350 V470', dot: 1, l: [488, 420, 'verify JWT keys', 'start'] },
+  { id: 'a-gw-redis', d: 'M540 350 V405 H990 V375', l: [550, 399, 'rate-limit counter', 'start'] },
+  { id: 'a-gw-be', d: 'M580 310 H660', l: [620, 303, 'proxy', 'middle'] },
+  { id: 'a-be-rw', d: 'M810 300 L910 85', l: [860, 196, 'writes', 'middle'] },
+  { id: 'a-be-ro', d: 'M810 304 L910 165', l: [860, 238, 'reads', 'middle'] },
+  { id: 'a-be-minio', d: 'M810 310 L910 252', l: [860, 285, 'presigned URLs', 'middle'] },
+  { id: 'a-be-redis', d: 'M810 316 L910 347', l: [860, 336, 'cache', 'middle'] },
+  { id: 'a-be-kafka', d: 'M810 324 L910 490', l: [872, 426, 'publish', 'middle'] },
+  { id: 'a-rw-ro', d: 'M990 110 V140', dot: 1, l: [998, 129, 'replication', 'start'] },
+  { id: 'a-kafka-w', d: 'M1070 520 H1150', l: [1110, 513, 'consume', 'middle'] },
+  { id: 'a-w-minio', d: 'M1180 450 V252 H1070', l: [1125, 246, 'PDFs', 'middle'] },
+  { id: 'a-w-rw', d: 'M1270 450 V85 H1070', l: [1170, 79, 'audit rows', 'middle'] },
+  { id: 'a-loki-graf', d: 'M420 686 H480' },
+  { id: 'a-prom-graf', d: 'M720 686 H660' },
+];
+
+const svg = document.getElementById('map');
+const T = (x, y, cls, txt, anchor = 'middle') => `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anchor}">${txt}</text>`;
+svg.innerHTML =
+  `<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
+   <marker id="head-on" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs>` +
+  `<rect class="frame" x="180" y="20" width="1160" height="725" rx="18"/>` +
+  `<rect class="band" x="200" y="630" width="1130" height="95" rx="12"/>` +
+  T(215, 650, 'lbl', 'Monitoring · namespace monitoring', 'start') +
+  T(930, 678, 'lbl', 'Prometheus scrapes /metrics of gateway,', 'start') + T(930, 694, 'lbl', 'backend and workers; Alloy ships pod logs.', 'start') +
+  T(1325, 52, 'lbl', 'namespace distrohub', 'end') +
+  EDGES.map((e) => `<path id="${e.id}" class="edge${e.dot ? ' dot' : ''}" d="${e.d}" marker-end="url(#head)"/>`).join('') +
+  EDGES.filter((e) => e.l).map((e) => `<text x="${e.l[0]}" y="${e.l[1]}" class="lbl" text-anchor="${e.l[3]}" style="paint-order:stroke;stroke:var(--card);stroke-width:4px">${e.l[2]}</text>`).join('') +
+  NODES.map((n) =>
+    `<g id="${n.id}" class="node ${n.cls}" tabindex="0" role="button" aria-label="${n.boxes[0].lines[0]}: show details">` +
+    n.boxes.map((b) => {
+      const y0 = b.y + b.h / 2 - (b.lines.length - 1) * 8 + 5;
+      return `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}"/>` +
+        b.lines.map((t, i) => T(b.x + b.w / 2, y0 + i * 16, i ? 's' : 't', t)).join('');
+    }).join('') + '</g>').join('');
+
+// ---- info boxes (facts from docs/ARCHITECTURE.md, README demo and the code) ----
+const CMD = '$ ';
+const INFO = {
+  browser: { t: 'Browser: four roles', k: 'ent',
+    what: 'Anyone using the DistroHub admin panel. Keycloak knows four roles: super_admin, warehouse_manager, dealer and delivery.',
+    job: 'Signs in, then calls the API with its access token and moves files straight to MinIO.',
+    how: ['Signs in with Authorization Code + PKCE and sends `Authorization: Bearer <JWT>` to `/api`.',
+      'Menus depend on the role: dealer sees Products, Stock, Orders; manager adds Dashboard, Shipments, Dealers; superadmin adds Audit log.',
+      'Uploads and downloads files with presigned MinIO URLs on `http://minio.localhost`, not through the API.',
+      'Test users: `dealer1`, `dealer2`, `manager`, `superadmin`, `driver`; password `dev-<user>-pw`.'],
+    demo: ['0:00 Open `http://localhost`, sign in as `dealer1`, then `manager`, then `superadmin` and watch the menu grow.'] },
+  ingress: { t: 'Ingress-NGINX ×2 (the two load balancers)', k: 'ent',
+    what: 'The only door into the cluster: two Ingress-NGINX pods that share the traffic on `http://localhost`.',
+    job: 'Routes each request to the right service and keeps the site up if one pod dies.',
+    how: ['`/` goes to the frontend, `/api` to the gateway, `/auth` to Keycloak.',
+      'For `/api` it strips the prefix, because the gateway serves `/products`, not `/api/products`.',
+      '`minio.localhost` is a second host that goes to MinIO (presigned file URLs).',
+      'Two replicas: delete one and the page keeps loading.'],
+    demo: ['0:45 See the two pods, delete one, and request the site five times:',
+      CMD + 'kubectl get pods -n ingress-nginx',
+      CMD + 'kubectl delete pod -n ingress-nginx (kubectl get pods -n ingress-nginx -o name | Select-Object -First 1); 1..5 | ForEach-Object { (Invoke-WebRequest http://localhost/ ).StatusCode }'] },
+  frontend: { t: 'Frontend (admin panel)', k: 'our',
+    what: 'The React + Vite + TypeScript + Tailwind single-page app, 2 replicas.',
+    job: 'The screen every role works in: products, stock, orders, dashboard, shipments, dealers, audit log.',
+    how: ['Talks only to the gateway under `/api`; never to the backend or the database.',
+      'Signs in through Keycloak (PKCE) and shows only the menus the role may use.',
+      'Dealers place orders; staff approve and dispatch them.'],
+    demo: ['0:00 Open `http://localhost` and sign in. 1:30 As `dealer1` place an order (Orders, choose product, Place order); as `manager` approve it, then dispatch it.'] },
+  gateway: { t: 'API gateway', k: 'our',
+    what: 'A small Express service (2 replicas) in front of the backend. Every `/api` call passes it.',
+    job: 'Checks who you are, limits how often you call, tags the request and forwards it.',
+    how: ['No token, a bad token, an expired one, or one not issued to the `distrohub-frontend` client: **401**.',
+      'Rate limit: 100 requests per minute per user, counted in Redis (one counter per user per minute). Above that: **429** with `Retry-After`. If Redis is unreachable: 503.',
+      'Adds `X-Request-Id` (keeps yours if valid), passes it to the backend and returns it, so one ID finds the log lines of every service.',
+      'Counts every request in `http_requests_total` labelled by status code (200, 404, 5xx...). Only the admin panel origin is allowed by CORS.'],
+    demo: ['0:45 No token gives 401; a burst of 120 requests gives 429 after the 100th:',
+      CMD + '(Invoke-WebRequest http://localhost/api/products -SkipHttpErrorCheck).StatusCode',
+      CMD + '$h = @{Authorization="Bearer $(Get-Token dealer2)"}; 1..120 | ForEach-Object { (Invoke-WebRequest http://localhost/api/products -Headers $h -SkipHttpErrorCheck).StatusCode } | Group-Object | Select-Object Count, Name'] },
+  keycloak: { t: 'Keycloak', k: 'svc',
+    what: 'Ready-made identity server (OAuth2 / OpenID Connect). Realm `distrohub` holds the four roles and the test users.',
+    job: 'Logs people in and issues the JWT that proves who they are and which role they have.',
+    how: ['Served under `/auth`. Its hostname is pinned to `http://localhost/auth`, so tokens always carry the issuer `http://localhost/auth/realms/distrohub`, whoever asked for them.',
+      'Tokens are signed RS256. The gateway and backend download the public keys from the `keycloak` Service inside the cluster and verify every token themselves.',
+      'The password grant is on for curl and tests (dev only); the panel uses PKCE.',
+      'Uses its built-in dev database, so changes made in its console are lost if the pod is recreated.'],
+    demo: ['0:00 Sign in as each user. Or get a token from the command line:',
+      CMD + 'function Get-Token($u) { (Invoke-RestMethod http://localhost/auth/realms/distrohub/protocol/openid-connect/token -Method Post -Body @{grant_type=\'password\';client_id=\'distrohub-frontend\';username=$u;password="dev-$u-pw"}).access_token }'] },
+  backend: { t: 'Backend', k: 'our',
+    what: 'The Node.js + TypeScript Express REST API that holds the business rules. 2 to 4 replicas.',
+    job: 'Places, approves and dispatches orders, serves stock and reports, hands out file URLs and publishes events.',
+    how: ['Verifies the JWT again and enforces the role per endpoint: wrong role gives **403**. A dealer sees and orders only for their own dealer.',
+      'Writes go to `pg-rw`; lists, dashboards and reports read from `pg-ro`.',
+      'Placing an order: one transaction on the primary locks the stock rows and reserves units; not enough stock gives **409**. Then it clears the Redis cache and publishes to Kafka.',
+      '`/stock` and `/reports/stock-summary` are cached in Redis for 30 s (`X-Cache: HIT` or `MISS`).',
+      'The HPA keeps 2 to 4 pods, adding pods above 70% CPU. Kubernetes metrics-server feeds it.'],
+    demo: ['3:45 Run the 100-second k6 load test and watch the pod count go 2 → 4 in about 20 s:',
+      CMD + 'pwsh tests/load/run.ps1 -Quick', CMD + 'kubectl get hpa backend -n distrohub -w'] },
+  pgrw: { t: 'PostgreSQL primary (pg-rw)', k: 'svc',
+    what: 'The writable PostgreSQL instance, run by the CloudNativePG operator.',
+    job: 'The single source of truth for orders, stock, shipments, dealers, products, file metadata and the audit log.',
+    how: ['The backend uses the `pg-rw` Service for every write: order insert, stock reservation, dispatch, image key.',
+      'Workers also write here: the audit worker inserts `audit_log` rows, the low-stock worker inserts notifications.',
+      'Files are never stored in the database, only key, size and content type.'],
+    demo: ['2:30 Show primary and replica pods and the two services:',
+      CMD + 'kubectl get pods -n distrohub -l cnpg.io/cluster', CMD + 'kubectl get svc -n distrohub | Select-String "pg-r"'] },
+  pgro: { t: 'PostgreSQL replica (pg-ro)', k: 'svc',
+    what: 'A read-only copy of the primary, kept up to date by streaming replication.',
+    job: 'Takes the read load (lists, dashboards, reports) off the primary.',
+    how: ['The backend uses the `pg-ro` Service for list, dashboard and report GETs.',
+      'Known gap: a read right after an order can briefly show replica lag, and then be cached for up to 30 s.'],
+    demo: ['2:30 As `manager` open the Dashboard twice: reads come from `pg-ro`, the second visit is served from Redis.'] },
+  redis: { t: 'Redis', k: 'svc',
+    what: 'In-memory store used for counters and short-lived cache.',
+    job: 'Makes the rate limit work across gateway replicas and makes stock and dashboard reads fast.',
+    how: ['Gateway: one counter per user per minute (expires after 60 s); over 100 gives 429.',
+      'Backend: `/stock` and `/reports/stock-summary` are cached with a 30 s TTL.',
+      'An order (and a dispatch) that changes stock deletes those cache keys, so the next read is fresh.',
+      'No volume: its data is lost if the pod restarts (it is only cache and counters).'],
+    demo: ['2:30 As `manager` open the Dashboard twice; in Grafana the "Redis cache hit rate" panel rises. Via the API the answer carries `X-Cache: MISS`, then `HIT`.'] },
+  minio: { t: 'MinIO (S3 storage)', k: 'svc',
+    what: 'S3-compatible object storage. Bucket `distrohub` holds product images, uploaded CSVs and generated PDFs.',
+    job: 'Keeps files out of the database and out of the API.',
+    how: ['The backend only signs URLs: a presigned PUT valid 5 minutes for uploads, a presigned GET valid 1 hour for downloads. The browser then talks to MinIO directly at `http://minio.localhost`.',
+      'Accepts png/jpeg/webp images and csv, up to 5 MB (checked after the upload).',
+      'The database stores only key, size and content type.',
+      'Workers write `invoices/order-<id>.pdf` when an order is placed and `challans/order-<id>.pdf` when it is dispatched.'],
+    demo: ['1:30 After placing and dispatching an order, the PDFs are `invoices/order-<id>.pdf` and `challans/...` in bucket `distrohub`.'] },
+  kafka: { t: 'Kafka (Strimzi, KRaft)', k: 'svc',
+    what: 'The event backbone, run by the Strimzi operator in KRaft mode (no ZooKeeper), one broker here.',
+    job: 'Lets the backend answer fast and hand slow follow-up work (PDFs, alerts, audit) to workers.',
+    how: ['Topics: `order.placed`, `stock.updated`, `shipment.dispatched`, `stock.low`, `audit`; also `import.requested` (CSV imports) and `dead-letter`. 3 partitions each.',
+      'The backend publishes after the database commit, and passes the request ID in a message header.',
+      'Event payloads are typed in `packages/shared`.',
+      'Known gap: no outbox, so an event is lost if Kafka is down right after the commit.'],
+    demo: ['3:45 During the load test, the Grafana dashboard shows Kafka consumer lag. 1:30 The worker logs show each event being handled.'] },
+  workers: { t: 'Workers', k: 'our',
+    what: 'Separate Node.js services that consume Kafka. Four jobs in one deployment: invoice PDF, low-stock alert, CSV import, audit log writer.',
+    job: 'Everything slow or secondary: it never blocks the dealer\'s order request.',
+    how: ['Each job has its own consumer group (`distrohub.<name>`), so each event reaches every job that wants it.',
+      'Invoice: `order.placed` makes `invoices/order-<id>.pdf` in MinIO, `shipment.dispatched` makes the challan.',
+      'Low stock: `stock.low` (fewer than 5 units available) writes a notification row. Audit: `audit` events become `audit_log` rows. CSV import: `import.requested`.',
+      'A message that fails is retried (attempts after 1 s and 2 s, 3 in all) and then moved to the `dead-letter` topic.',
+      'Expose `/health` and `/metrics` like every service.'],
+    demo: ['1:30 Show the invoice and challan messages, and the audit rows:',
+      CMD + 'kubectl logs -n distrohub deploy/workers --tail 30 | Select-String "invoice"',
+      CMD + 'Invoke-RestMethod http://localhost/api/audit -Headers @{Authorization="Bearer $(Get-Token superadmin)"} | Select-Object -First 5 | Format-Table actor, action, entity_id'] },
+  k8s: { t: 'Kubernetes (kind cluster)', k: 'svc',
+    what: 'Everything runs in a local 3-node kind cluster inside Docker Desktop. App pods live in namespace `distrohub`, monitoring in `monitoring`.',
+    job: 'Runs, restarts and scales the services.',
+    how: ['Ingress-NGINX runs 2 replicas; frontend and gateway 2; the backend 2 to 4.',
+      'A HorizontalPodAutoscaler adds backend pods above 70% CPU (request 100m) and removes them after a 5-minute stabilization window.',
+      'Config comes from environment variables; secrets from Kubernetes Secrets.',
+      'Resource requests are small: the whole thing runs on a 16 GB laptop (nodes use about 7 GB).'],
+    demo: ['Check the pods, the HPA and the node load:', CMD + 'kubectl get pods,hpa -n distrohub', CMD + 'kubectl top nodes'] },
+  graf: { t: 'Grafana', k: 'svc',
+    what: 'Dashboards for metrics (Prometheus) and logs (Loki).',
+    job: 'The one place to see whether DistroHub is healthy.',
+    how: ['Dashboard `DistroHub`: requests per second split into 2xx, 4xx, 404 and 5xx, latency, Kafka lag, Redis hit rate, DB connections, pod restarts and a logs panel.',
+      'Paste a request ID into the "Request ID" box and the logs panel shows the gateway, backend and worker lines of that one request.'],
+    demo: ['3:15 Open Grafana (port-forward first):', CMD + 'kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80', 'Then open `http://localhost:3000/d/distrohub` (login `admin` / `dev-grafana-pw`).'] },
+  prom: { t: 'Prometheus', k: 'svc',
+    what: 'Time-series database that scrapes `/metrics` (kube-prometheus-stack).',
+    job: 'Stores the numbers behind the dashboard and fires the alerts.',
+    how: ['Scrapes the gateway, backend, workers and PostgreSQL. Every service exposes `/health` and `/metrics`, with request counts labelled by status code.',
+      'Alert `High5xxRate`: more than 5% of gateway requests answer 5xx for 1 minute. Alert `NotFoundSpike`: more than 1 request per second answers 404 for 1 minute.',
+      'Alertmanager has no receiver yet; alerts show in the Prometheus UI.'],
+    demo: ['Extra: stop the backend, send a few requests and watch `High5xxRate` fire at `http://localhost:9090/alerts`:',
+      CMD + 'kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090', CMD + 'kubectl scale deploy/backend -n distrohub --replicas=0', 'Restore with `kubectl scale deploy/backend -n distrohub --replicas=2`.'] },
+  loki: { t: 'Loki + Alloy', k: 'svc',
+    what: 'Loki stores logs; Grafana Alloy collects them from the pods.',
+    job: 'Search all service logs in Grafana without opening each pod.',
+    how: ['Alloy reads pod logs through the Kubernetes API (namespace `distrohub` only) and pushes them to Loki.',
+      'Services log one JSON line per request including `reqId`, so a request ID ties gateway, backend and worker lines together.'],
+    demo: ['3:15 Place an order from the command line, print its request ID, and paste it into the Grafana "Request ID" box (time range: last 15 minutes):',
+      CMD + '(Invoke-WebRequest http://localhost/api/orders -Method Post -ContentType application/json -Body \'{"dealerId":1,"warehouseId":1,"items":[{"productId":1,"qty":1}]}\' -Headers @{Authorization="Bearer $(Get-Token dealer1)"}).Headers["X-Request-Id"]'] },
+};
+
+// ---- info dialog ---------------------------------------------------------
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const md = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`(.+?)`/g, '<code>$1</code>');
+const dlg = document.getElementById('info');
+function open(id) {
+  const i = INFO[id];
+  document.getElementById('info-title').textContent = i.t;
+  const tag = document.getElementById('info-tag');
+  tag.textContent = { our: 'our code', svc: 'ready-made service', ent: 'entry' }[i.k];
+  tag.className = 'tag k-' + i.k;
+  document.getElementById('info-body').innerHTML =
+    `<h3>What it is</h3><p>${md(i.what)}</p><h3>Its job in DistroHub</h3><p>${md(i.job)}</p>` +
+    `<h3>How it works here</h3><ul>${i.how.map((x) => `<li>${md(x)}</li>`).join('')}</ul>` +
+    `<h3>See it in the demo</h3>${i.demo.map((x) => x.startsWith(CMD) ? `<pre>${esc(x.slice(2))}</pre>` : `<p>${md(x)}</p>`).join('')}`;
+  dlg.showModal();
+  dlg.scrollTop = 0;
+}
+svg.addEventListener('click', (e) => { const g = e.target.closest('.node'); if (g) open(g.id); });
+svg.addEventListener('keydown', (e) => {
+  const g = e.target.closest?.('.node');
+  if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(g.id); }
+});
+document.getElementById('info-close').onclick = () => dlg.close();
+dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+
+// ---- follow one order ------------------------------------------------------
+const STEPS = [
+  { t: 'Dealer logs in', x: 'The dealer opens the site; the ingress sends `/auth` to Keycloak, which checks the password and returns a signed JWT with the role `dealer`.',
+    n: ['browser', 'ingress', 'keycloak'], e: ['a-br-i1', 'a-br-i2', 'a-ing-kc'] },
+  { t: 'Gateway checks token, limit, adds an ID', x: 'The dealer clicks Place order: `POST /api/orders` with the token. The gateway verifies the JWT (keys from Keycloak), counts the call in Redis (429 above 100 a minute) and adds `X-Request-Id`.',
+    n: ['browser', 'ingress', 'gateway', 'keycloak', 'redis'], e: ['a-br-i1', 'a-br-i2', 'a-ing-gw', 'a-gw-kc', 'a-gw-redis'] },
+  { t: 'Backend reserves stock on the primary', x: 'The backend re-checks the role, then in one transaction on `pg-rw` locks the stock rows, reserves the units (409 if short) and inserts the order. The dealer gets 201.',
+    n: ['gateway', 'backend', 'pgrw'], e: ['a-gw-be', 'a-be-rw'] },
+  { t: 'Redis cache cleared', x: 'Stock changed, so the backend deletes the cached stock and dashboard keys. The next read will not show old numbers.',
+    n: ['backend', 'redis'], e: ['a-be-redis'] },
+  { t: 'order.placed goes to Kafka', x: 'The backend publishes `order.placed`, `stock.updated` and `audit` (and `stock.low` if stock is short), with the request ID in the message header.',
+    n: ['backend', 'kafka'], e: ['a-be-kafka'] },
+  { t: 'Worker builds the invoice, audit row written', x: 'The invoice worker consumes `order.placed` and writes `invoices/order-N.pdf` to MinIO; the audit worker turns the `audit` event into an `audit_log` row.',
+    n: ['kafka', 'workers', 'minio', 'pgrw'], e: ['a-kafka-w', 'a-w-minio', 'a-w-rw'] },
+  { t: 'Manager dashboard reads the replica', x: 'The manager opens the Dashboard: the gateway forwards `GET`s, the backend reads from `pg-ro` (or from the 30 s Redis cache on a repeat visit) and never touches the primary.',
+    n: ['browser', 'ingress', 'gateway', 'backend', 'pgro', 'redis'], e: ['a-br-i1', 'a-br-i2', 'a-ing-gw', 'a-gw-be', 'a-be-ro', 'a-be-redis'] },
+];
+let step = 0;
+const $ = (id) => document.getElementById(id);
+function show() {
+  svg.classList.toggle('stepping', step > 0);
+  svg.querySelectorAll('.on').forEach((el) => el.classList.remove('on'));
+  const s = STEPS[step - 1];
+  if (s) [...s.n, ...s.e].forEach((id) => svg.getElementById(id).classList.add('on'));
+  $('steptext').innerHTML = s ? `<b>Step ${step}/7: ${md(s.t)}.</b> ${md(s.x)}` : 'Walk one dealer order from login to the manager\'s dashboard in 7 steps.';
+  $('prev').disabled = step === 0; $('reset').disabled = step === 0; $('next').disabled = step === 7;
+  $('follow').textContent = step ? 'Following an order' : 'Follow one order';
+}
+$('follow').onclick = () => { step = step || 1; show(); };
+$('next').onclick = () => { step++; show(); };
+$('prev').onclick = () => { step--; show(); };
+$('reset').onclick = () => { step = 0; show(); };
+</script>
+</body>
+</html>

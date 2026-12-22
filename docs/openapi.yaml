@@ -1,0 +1,550 @@
+openapi: 3.1.0
+info:
+  title: DistroHub API
+  version: 1.0.0
+  description: |
+    REST API of the DistroHub distribution-center system, as clients reach it through the ingress
+    (`http://localhost/api/...`). The ingress strips `/api`, the **gateway** checks the token, applies the
+    rate limit and adds `X-Request-Id`, and the **backend** enforces the role per endpoint.
+
+    **Get a token** (dev only, password grant; users `dealer1`, `dealer2`, `manager`, `superadmin`, `driver`
+    with password `dev-<user>-pw`):
+
+    ```powershell
+    function Get-Token($u) { (Invoke-RestMethod http://localhost/auth/realms/distrohub/protocol/openid-connect/token -Method Post -Body @{grant_type='password';client_id='distrohub-frontend';username=$u;password="dev-$u-pw"}).access_token }
+    ```
+
+    Paste the token into **Authorize**. Roles: `super_admin`, `warehouse_manager`, `dealer`, `delivery`.
+    "Staff" below means `super_admin` or `warehouse_manager`.
+
+    Limits: 100 requests per minute per user (429 with `Retry-After`). Errors are `{"error": "message"}`.
+servers:
+  - url: http://localhost/api
+    description: kind cluster behind Ingress-NGINX
+security:
+  - bearerAuth: []
+tags:
+  - { name: Catalog, description: 'Products, warehouses, dealers' }
+  - { name: Orders, description: 'Place, approve and dispatch orders' }
+  - { name: Reports, description: 'Stock and sales (read replica, stock cached 30 s)' }
+  - { name: Files, description: Presigned MinIO uploads and CSV imports }
+  - { name: Operations, description: Gateway health and metrics }
+paths:
+  /products:
+    get:
+      tags: [Catalog]
+      summary: List products
+      description: 'Roles: any. Reads the replica. `image_url` is a presigned MinIO URL (valid 1 hour) or null.'
+      x-roles: [super_admin, warehouse_manager, dealer, delivery]
+      responses:
+        '200':
+          description: All products
+          headers: { X-Request-Id: { $ref: '#/components/headers/RequestId' } }
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Product' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /products/{id}/image:
+    post:
+      tags: [Files]
+      summary: Attach an uploaded image to a product
+      description: |
+        Roles: staff. First call `POST /uploads` (kind `product-image`), PUT the file to the returned URL,
+        then send the key here. The key must exist in MinIO, be png/jpeg/webp and at most 5 MB. Writes `image_key` on the primary and an `audit` event.
+      x-roles: [super_admin, warehouse_manager]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key]
+              properties:
+                key: { type: string, examples: ['products/2f1c0c1e-6a53-4d1b-8f55-0d6a1c9d7e11.png'] }
+      responses:
+        '200':
+          description: Image attached
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  image_key: { type: string }
+                  image_url: { type: string, format: uri }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /warehouses:
+    get:
+      tags: [Catalog]
+      summary: List warehouses
+      description: 'Roles: any. Reads the replica.'
+      x-roles: [super_admin, warehouse_manager, dealer, delivery]
+      responses:
+        '200':
+          description: All warehouses
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Warehouse' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /dealers:
+    get:
+      tags: [Catalog]
+      summary: List dealers
+      description: 'Roles: staff. Reads the replica.'
+      x-roles: [super_admin, warehouse_manager]
+      responses:
+        '200':
+          description: All dealers
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Dealer' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /shipments:
+    get:
+      tags: [Orders]
+      summary: List the latest 100 shipments
+      description: 'Roles: staff, delivery. Reads the replica.'
+      x-roles: [super_admin, warehouse_manager, delivery]
+      responses:
+        '200':
+          description: Shipments, newest first
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/ShipmentRow' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /audit:
+    get:
+      tags: [Reports]
+      summary: Latest 100 audit log rows
+      description: 'Roles: `super_admin` only. Rows are written by the audit worker from the `audit` Kafka topic. Reads the replica.'
+      x-roles: [super_admin]
+      responses:
+        '200':
+          description: Audit rows, newest first
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/AuditRow' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /reports/sales:
+    get:
+      tags: [Reports]
+      summary: Orders and sales per day, last 14 days
+      description: 'Roles: staff. Days are database (UTC) days; cancelled orders are not counted. Reads the replica.'
+      x-roles: [super_admin, warehouse_manager]
+      responses:
+        '200':
+          description: 14 rows, oldest first
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SalesDay' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /reports/stock-summary:
+    get:
+      tags: [Reports]
+      summary: Stock totals per warehouse (cached)
+      description: 'Roles: staff. Cached in Redis for 30 s; the cache is cleared when an order reserves or dispatches stock. `X-Cache` says HIT or MISS.'
+      x-roles: [super_admin, warehouse_manager]
+      responses:
+        '200':
+          description: One row per warehouse
+          headers: { X-Cache: { $ref: '#/components/headers/Cache' } }
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/StockSummary' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /stock:
+    get:
+      tags: [Reports]
+      summary: Stock per warehouse and product (cached)
+      description: 'Roles: staff, dealer. Cached in Redis for 30 s per warehouse filter; `X-Cache` says HIT or MISS.'
+      x-roles: [super_admin, warehouse_manager, dealer]
+      parameters:
+        - name: warehouse_id
+          in: query
+          required: false
+          description: Only this warehouse
+          schema: { type: integer, minimum: 1, maximum: 2147483647 }
+      responses:
+        '200':
+          description: Stock rows
+          headers: { X-Cache: { $ref: '#/components/headers/Cache' } }
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/StockRow' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /orders:
+    get:
+      tags: [Orders]
+      summary: List the latest 100 orders
+      description: 'Roles: staff, dealer. Staff see every dealer; a dealer sees only their own orders. Reads the replica.'
+      x-roles: [super_admin, warehouse_manager, dealer]
+      responses:
+        '200':
+          description: Orders, newest first
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/OrderListItem' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+    post:
+      tags: [Orders]
+      summary: Place an order and reserve stock
+      description: |
+        Roles: `super_admin`, `dealer`. A dealer may only order for their own `dealerId` (otherwise 403).
+        Stock is reserved and the order inserted in one transaction on the primary (`pg-rw`); then the stock cache is cleared and
+        `order.placed`, `stock.updated`, `audit` (and `stock.low` if short) are published to Kafka.
+      x-roles: [super_admin, dealer]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewOrder' }
+            example: { dealerId: 1, warehouseId: 1, items: [{ productId: 1, qty: 1 }] }
+      responses:
+        '201':
+          description: Order placed
+          headers: { X-Request-Id: { $ref: '#/components/headers/RequestId' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlacedOrder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: 'Not enough stock (`insufficient stock for product N: M available`)'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /orders/{id}/approve:
+    post:
+      tags: [Orders]
+      summary: Approve a placed order
+      description: 'Roles: staff. Moves `placed` to `approved` (row-locked, so it happens once) and writes an `audit` event.'
+      x-roles: [super_admin, warehouse_manager]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: Order approved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  status: { type: string, const: approved }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/WrongStatus' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /orders/{id}/dispatch:
+    post:
+      tags: [Orders]
+      summary: Dispatch an approved order
+      description: |
+        Roles: staff. Takes the reserved units off the shelf, records a shipment with a tracking number and sets the order to `dispatched`.
+        Publishes `shipment.dispatched`, `stock.updated` and `audit`; the worker then builds the challan PDF.
+      x-roles: [super_admin, warehouse_manager]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                carrier: { type: string, maxLength: 100, default: DistroHub Fleet }
+      responses:
+        '201':
+          description: Shipment created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Shipment' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/WrongStatus' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /uploads:
+    post:
+      tags: [Files]
+      summary: Get a presigned upload URL
+      description: |
+        Roles: staff. Returns a new object key and a presigned MinIO PUT URL valid for 5 minutes. PUT the file to `url` with the same `Content-Type`,
+        then pass `key` to `POST /products/{id}/image` or `POST /imports`. The database stores only key, size and type.
+      x-roles: [super_admin, warehouse_manager]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, contentType]
+              properties:
+                kind: { type: string, enum: [product-image, csv] }
+                contentType:
+                  type: string
+                  description: image/png, image/jpeg or image/webp for `product-image`; text/csv for `csv`
+                  examples: [image/png]
+      responses:
+        '201':
+          description: Upload URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key: { type: string }
+                  url: { type: string, format: uri }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /imports:
+    post:
+      tags: [Files]
+      summary: Queue a CSV import
+      description: 'Roles: staff. The CSV must already be uploaded (see `POST /uploads`, kind `csv`). Publishes `import.requested`; the CSV import worker processes it.'
+      x-roles: [super_admin, warehouse_manager]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key]
+              properties:
+                key: { type: string, examples: ['imports/2f1c0c1e-6a53-4d1b-8f55-0d6a1c9d7e11.csv'] }
+      responses:
+        '202':
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key: { type: string }
+                  status: { type: string, const: queued }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /health:
+    get:
+      tags: [Operations]
+      summary: Gateway health
+      description: 'No token needed, not rate limited. Answered by the gateway itself (pings Redis); 503 if Redis is down.'
+      security: []
+      responses:
+        '200':
+          description: Healthy
+          content:
+            application/json:
+              schema: { type: object, properties: { redis: { type: string, const: ok } } }
+        '503':
+          description: Redis is down
+          content:
+            application/json:
+              schema: { type: object, properties: { redis: { type: string, const: down } } }
+  /metrics:
+    get:
+      tags: [Operations]
+      summary: Gateway Prometheus metrics
+      description: 'No token needed. Includes `http_requests_total` labelled by method, route and `status_code`. Prometheus scrapes it inside the cluster.'
+      security: []
+      responses:
+        '200':
+          description: Prometheus text format
+          content:
+            text/plain: { schema: { type: string } }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access token from Keycloak realm `distrohub` (issuer `http://localhost/auth/realms/distrohub`), issued to client `distrohub-frontend`
+        and signed RS256. Roles come from the token's `realm_access.roles`; dealers also carry a `dealer_id` claim.
+  headers:
+    RequestId:
+      description: Request ID added by the gateway (or your own `X-Request-Id`, up to 64 chars of letters, digits, `.`, `_`, `-`). Paste it in the Grafana "Request ID" box to find the logs.
+      schema: { type: string }
+    Cache:
+      description: Whether the answer came from Redis
+      schema: { type: string, enum: [HIT, MISS] }
+  responses:
+    BadRequest:
+      description: Invalid input
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: Missing, invalid or expired bearer token
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: The role is not allowed on this endpoint (also a dealer account without a linked dealer, or a dealer ordering for someone else)
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: Product or order not found
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    WrongStatus:
+      description: The order is not in the status this step needs
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    RateLimited:
+      description: More than 100 requests this minute for this user
+      headers:
+        Retry-After: { description: Seconds until the next minute window, schema: { type: integer } }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+    Product:
+      type: object
+      properties:
+        id: { type: integer }
+        model: { type: string }
+        category: { type: string }
+        price: { type: string, description: Decimal as a string, examples: ['499.00'] }
+        image_key: { type: [string, 'null'] }
+        image_url: { type: [string, 'null'], format: uri }
+    Warehouse:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        city: { type: string }
+    Dealer:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        city: { type: string }
+        phone: { type: [string, 'null'] }
+    NewOrderItem:
+      type: object
+      required: [productId, qty]
+      properties:
+        productId: { type: integer, minimum: 1 }
+        qty: { type: integer, minimum: 1 }
+    NewOrder:
+      type: object
+      required: [dealerId, warehouseId, items]
+      description: No duplicate `productId` in `items`; each product must be stocked in the warehouse.
+      properties:
+        dealerId: { type: integer, minimum: 1 }
+        warehouseId: { type: integer, minimum: 1 }
+        items: { type: array, minItems: 1, items: { $ref: '#/components/schemas/NewOrderItem' } }
+    PlacedOrder:
+      type: object
+      properties:
+        id: { type: integer }
+        dealer_id: { type: integer }
+        warehouse_id: { type: integer }
+        status: { type: string, examples: [placed] }
+        total: { type: string }
+        created_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              productId: { type: integer }
+              qty: { type: integer }
+              unitPrice: { type: string }
+    OrderListItem:
+      type: object
+      properties:
+        id: { type: integer }
+        dealer_id: { type: integer }
+        warehouse_id: { type: integer }
+        status: { type: string, enum: [placed, approved, dispatched, cancelled] }
+        total: { type: string }
+        created_at: { type: string, format: date-time }
+        items:
+          type: [array, 'null']
+          items:
+            type: object
+            properties:
+              productId: { type: integer }
+              qty: { type: integer }
+              unitPrice: { type: string }
+    Shipment:
+      type: object
+      properties:
+        id: { type: integer }
+        order_id: { type: integer }
+        carrier: { type: string }
+        tracking_no: { type: string, examples: ['DH-12-a1b2c3d4'] }
+        status: { type: string, examples: [dispatched] }
+        dispatched_at: { type: string, format: date-time }
+    ShipmentRow:
+      type: object
+      properties:
+        id: { type: integer }
+        order_id: { type: integer }
+        carrier: { type: string }
+        tracking_no: { type: string }
+        status: { type: string }
+        dispatched_at: { type: string, format: date-time }
+        dealer: { type: string }
+        dealer_city: { type: string }
+        warehouse: { type: string }
+    AuditRow:
+      type: object
+      properties:
+        id: { type: integer }
+        actor: { type: string }
+        action: { type: string, examples: [order.placed] }
+        entity: { type: string }
+        entity_id: { type: integer }
+        data: { type: [object, 'null'] }
+        created_at: { type: string, format: date-time }
+    SalesDay:
+      type: object
+      properties:
+        day: { type: string, format: date }
+        orders: { type: integer }
+        total: { type: string }
+    StockSummary:
+      type: object
+      properties:
+        warehouse_id: { type: integer }
+        name: { type: string }
+        units: { type: integer }
+        reserved: { type: integer }
+        available: { type: integer }
+    StockRow:
+      type: object
+      properties:
+        warehouse_id: { type: integer }
+        product_id: { type: integer }
+        quantity: { type: integer }
+        reserved: { type: integer }
+        available: { type: integer }

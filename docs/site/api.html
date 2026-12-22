@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DistroHub: API reference</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui.css">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<nav><b>DistroHub</b><a href="index.html">Architecture</a><a href="api.html" aria-current="page">API reference</a></nav>
+<main>
+  <h1>API reference</h1>
+  <p class="lead">Generated from <a href="../openapi.yaml">docs/openapi.yaml</a> (OpenAPI 3.1). Calls go to <code>http://localhost/api</code>, so the cluster must be running for <b>Try it out</b>.</p>
+  <div class="note">
+    <b>Try it out from this page.</b> The gateway only accepts browser calls from the admin panel's origin (<code>http://localhost</code>), so allow this page's origin first, and put it back afterwards. Then get a token (see the description below) and paste it into <b>Authorize</b>.
+    <pre>kubectl set env deploy/gateway -n distrohub CORS_ORIGIN=null                         # page opened from a file
+kubectl set env deploy/gateway -n distrohub CORS_ORIGIN=https://sabbirdg001.github.io   # page on GitHub Pages
+kubectl set env deploy/gateway -n distrohub CORS_ORIGIN-                              # restore (removes the override, back to http://localhost)</pre>
+    Without this, the browser blocks the call and Swagger shows "Failed to fetch". <code>curl</code> and PowerShell are not affected.
+  </div>
+  <div id="swagger"></div>
+  <noscript>This page needs JavaScript (Swagger UI is loaded from a CDN).</noscript>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js"></script>
+<!-- generated from ../openapi.yaml by build-spec.mjs: a plain script loads on file://, where fetch/XHR would be blocked -->
+<script src="spec.js"></script>
+<script>
+SwaggerUIBundle({
+  spec: jsyaml.load(window.OPENAPI_YAML),
+  dom_id: '#swagger',
+  deepLinking: true,
+  persistAuthorization: true,
+  tryItOutEnabled: false,
+});
+</script>
+</body>
+</html>

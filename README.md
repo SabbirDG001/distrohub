@@ -4,6 +4,8 @@ Distribution center management system for a fictional electronics brand (learnin
 
 React admin panel, API gateway (JWT + Redis rate limit), Express backend on PostgreSQL (write primary, read replica), Redis cache, MinIO files, Kafka events with workers, Keycloak login. It runs on a local kind cluster behind two Ingress-NGINX pods and is watched with Prometheus, Grafana and Loki.
 
+**Explainer site** (open the files directly, or serve `docs/` with GitHub Pages: Settings, Pages, branch `main`, folder `/docs`, then `/site/`): [interactive architecture diagram](docs/site/index.html) with click-for-details boxes and a "Follow one order" walkthrough, and the [API reference](docs/site/api.html) (Swagger UI over [docs/openapi.yaml](docs/openapi.yaml); after editing the YAML run `node docs/site/build-spec.mjs`). "Try it out" needs the cluster running and one `kubectl set env` command, shown on the page.
+
 | Dealer: place orders | Manager: approve and dispatch |
 |---|---|
 | ![Dealer orders](docs/screenshots/dealer-orders.png) | ![Manager approves](docs/screenshots/manager-order-approve.png) |

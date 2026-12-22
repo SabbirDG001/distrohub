@@ -50,3 +50,8 @@
 - Docs: `docs/ARCHITECTURE.md` (Mermaid system + order-flow diagrams); README has screenshots, a load-test section and a 5-minute demo script covering the checklist (items checked this session are ticked in `docs/PHASES.md`).
 - Check: `pwsh tests/load/run.ps1`, with `kubectl get hpa backend -n distrohub -w` and the Grafana dashboard open.
 - Gaps: a run uses up the small seed stock (later orders get 409) and leaves ~1,600 orders, so reseed after it (README); after the load the old backend pods kept using ~55m CPU while idle (unexplained, a rollout restart cleared it), which blocked scale-down until then; driver login, the image/PDF files in MinIO and the 5xx alert were not re-checked this phase (done in Phases 6, 8, 9).
+
+## Explainer site (docs/site)
+- Works: `docs/site/index.html` (clickable left-to-right architecture diagram, info box per component with demo commands, 7-step "Follow one order") and `docs/site/api.html` (Swagger UI over `docs/openapi.yaml`, OpenAPI 3.1, 17 operations, passes `redocly lint` with 0 errors). Both open from file:// and work on GitHub Pages; `spec.js` is generated from the YAML by `node docs/site/build-spec.mjs`. "Try it out" checked with a call from a file:// page after `kubectl set env deploy/gateway -n distrohub CORS_ORIGIN=null` (restored with `CORS_ORIGIN-`).
+- Check: open both files; `node docs/site/build-spec.mjs` after any spec change.
+- Gaps: Swagger UI and js-yaml come from the jsdelivr CDN (needs internet); the gateway's CORS allows only `http://localhost`, so Try it out needs that one `kubectl` command; 21 style warnings from redocly (no operationIds, no license).
