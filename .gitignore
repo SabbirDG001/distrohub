@@ -7,3 +7,5 @@ coverage/
 !.env.example
 *.log
 .claude/settings.local.json
+.claude
+CLAUDE.md
